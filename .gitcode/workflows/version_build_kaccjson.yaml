@@ -1,0 +1,127 @@
+name: KaccJson Version Build
+on:
+  workflow_call:
+    inputs:
+      OmniStream_url:
+        required: true
+        type: string
+      OmniStream_branch:
+        required: true
+        type: string
+      docker_img:
+        required: true
+        type: string
+      module:
+        required: true
+        type: string
+      jdk_version:
+        required: true
+        type: string
+      kacc_json_branch:
+        required: false
+        default: 'master'
+        type: string
+      OmniOperator_branch:
+        required: false
+        type: string
+      OmniOperator_url:
+        required: false
+        type: string
+    secrets:
+      GITEE_USER:
+        description: 'Gitee 用户名，用于克隆 kacc_json 仓库'
+        required: true
+      GITEE_ACCESS:
+        description: 'Gitee 访问令牌，用于克隆 kacc_json 仓库'
+        required: true
+      BOOSTKIT_OBS_OIDC_TRUST_Nightly:
+        description: '华为云 OBS OIDC 身份提供商名称（Nightly）'
+        required: true
+      BOOSTKIT_OBS_IAM_ACCOUNT_Nightly:
+        description: '华为云 OBS IAM 账号 ID（Nightly）'
+        required: true
+  workflow_dispatch:
+    inputs:
+      OmniStream_url:
+        required: true
+        type: string
+        default: 'https://gitcode.com/openeuler/OmniStream.git'
+      OmniStream_branch:
+        required: true
+        type: string
+        default: '2026_930_poc'
+      docker_img:
+        required: true
+        default: 'swr.cn-north-4.myhuaweicloud.com/cloud_boostkit/openeuler_22.03_lts_sp3:omnistream_arm_03'
+        type: string
+      module:
+        required: true
+        default: 'openEuler22.03_JDK17'
+        type: string
+      jdk_version:
+        required: true
+        default: '17'
+        type: string
+      kacc_json_branch:
+        required: false
+        default: '2026_930_poc'
+        type: string
+      OmniOperator_branch:
+        required: false
+        default: '2026_930_poc'
+        type: string
+      OmniOperator_url:
+        required: false
+        default: 'https://gitcode.com/openeuler/OmniOperator.git'
+        type: string
+permissions:
+  repository: read
+  id-token: write
+
+jobs:
+  JOB_Compile:
+    name: KaccJson Build
+    select: selected_by_default
+    runs-on: [self-hosted, os=euler, arch=arm64, type=version, flavor=medium]
+    container:
+      image: ${{ inputs.docker_img }}
+    env:
+      BUILD_SCENARIO: version
+      module: ${{ inputs.module }}
+      jdk_version: ${{ inputs.jdk_version }}
+      OmniStream_url: ${{ inputs.OmniStream_url }}
+      OmniStream_branch: ${{ inputs.OmniStream_branch }}
+      kacc_json_branch: ${{ inputs.kacc_json_branch }}
+      OmniOperator_branch: ${{ inputs.OmniOperator_branch }}
+      OmniOperatorJIT_url: ${{ inputs.OmniOperator_url }}
+      user: ${{ secrets.GITEE_USER }}
+      access: ${{ secrets.GITEE_ACCESS }}
+    steps:
+      - name: checkout_build_scripts
+        uses: checkout
+        with:
+          ref: ${{ inputs.OmniStream_branch }}
+          path: OmniStream       # 脚本以 ${WORKSPACE}/OmniStream 引用源码，目录名需固定
+      - name: build
+        run: |-
+          bash OmniStream/.gitcode/scripts/kacc_json_build.sh package
+      - name: upload KaccJson artifact to workspace
+        uses: upload-artifact
+        with:
+          name: buildcache/Kacc_Json/${{ inputs.kacc_json_branch }}/${{ inputs.module }}/latest
+          path: output/${{ inputs.module }}/
+      - name: oidc-auth
+        uses: huaweicloud-oidc-auth
+        with:
+          audience: ${{ secrets.BOOSTKIT_OBS_OIDC_TRUST_Nightly }}
+          region: cn-north-4
+          agency_urn: iam::${{ secrets.BOOSTKIT_OBS_IAM_ACCOUNT_Nightly }}:agency:${{ secrets.BOOSTKIT_OBS_OIDC_TRUST_Nightly }}
+          provider_urn: iam::${{ secrets.BOOSTKIT_OBS_IAM_ACCOUNT_Nightly }}:oidcProvider:${{ secrets.BOOSTKIT_OBS_OIDC_TRUST_Nightly }}
+      - name: upload KaccJson artifact
+        id: upload_obs
+        uses: obs-upload
+        with:
+          endpoint: obs.cn-north-4.myhuaweicloud.com
+          bucket: boostkit-bigdata-public
+          artifact-path: output/${{ inputs.module }}/*.zip*
+          object-prefix: buildcache/Kacc_Json/${{ inputs.kacc_json_branch }}/${{ inputs.module }}/latest/
