@@ -14,6 +14,7 @@
 #include <thread>
 #include <taskmanager/OmniTask.h>
 #include "common.h"
+#include "common/JniExceptionUtils.h"
 #include <bridge/OmniTaskBridgeImpl2.h>
 #include "com_huawei_omniruntime_flink_runtime_taskmanager_OmniTask.h"
 #include "com_huawei_omniruntime_flink_runtime_io_network_partition_RemoteDataFetcher.h"
@@ -57,20 +58,11 @@ JNIEXPORT jlong JNICALL Java_com_huawei_omniruntime_flink_runtime_taskmanager_Om
 }
 
 JNIEXPORT jlong JNICALL Java_com_huawei_omniruntime_flink_runtime_taskmanager_OmniTask_doRunInvokeNativeTask(
-    JNIEnv*, jobject, jlong nativeTask, jlong streamTaskAddress)
+    JNIEnv* jniEnv, jobject, jlong nativeTask, jlong streamTaskAddress)
 {
     auto task = reinterpret_cast<omnistream::OmniTask*>(nativeTask);
-    try {
-        task->DoRunInvoke(streamTaskAddress);
-    } catch (const std::exception& e) {
-        ERROR_RELEASE("std::exception during DoRunInvoke: " << e.what());
-        return 1;
-    } catch (...) {
-        ERROR_RELEASE("unknown error during DoRunInvoke");
-        return 1;
-    }
-
-    return 0;
+    return omnistream::JniExceptionUtils::ExecuteWithJavaExceptionMapping(
+        jniEnv, "DoRunInvoke", [task, streamTaskAddress]() { task->DoRunInvoke(streamTaskAddress); });
 }
 
 /*
@@ -87,20 +79,11 @@ JNIEXPORT void JNICALL Java_com_huawei_omniruntime_flink_runtime_taskmanager_Omn
 }
 
 JNIEXPORT jlong JNICALL Java_com_huawei_omniruntime_flink_runtime_taskmanager_OmniTask_doRunRestoreNativeTask(
-    JNIEnv*, jobject, jlong nativeTask, jlong streamTaskAddress)
+    JNIEnv* jniEnv, jobject, jlong nativeTask, jlong streamTaskAddress)
 {
     auto task = reinterpret_cast<omnistream::OmniTask*>(nativeTask);
-    try {
-        task->DoRunRestore(streamTaskAddress);
-    } catch (const std::exception& e) {
-        ERROR_RELEASE("std::exception during doRunRestore: " << e.what());
-        return 1;
-    } catch (...) {
-        ERROR_RELEASE("unknown error during doRunRestore");
-        return 1;
-    }
-
-    return 0;
+    return omnistream::JniExceptionUtils::ExecuteWithJavaExceptionMapping(
+        jniEnv, "DoRunRestore", [task, streamTaskAddress]() { task->DoRunRestore(streamTaskAddress); });
 }
 
 JNIEXPORT jlong JNICALL Java_com_huawei_omniruntime_flink_runtime_taskmanager_OmniTask_doDeleteNativeTask(

@@ -14,23 +14,8 @@
 
 bool CountFunction::equaliser(BinaryRowData* r1, BinaryRowData* r2)
 {
-    if (r1->isNullAt(valueIndex) || r2->isNullAt(valueIndex)) {
-        return false;
-    }
-    bool isEqual = false;
-    switch (typeId) {
-        case DataTypeId::OMNI_INT: {
-            isEqual = *r1->getInt(valueIndex) == *r2->getInt(valueIndex);
-            break;
-        }
-
-        case DataTypeId::OMNI_LONG: {
-            isEqual = *r1->getLong(valueIndex) == *r2->getLong(valueIndex);
-            break;
-        }
-        default: LOG("Data type is not supported."); throw std::runtime_error("Data type is not supported.");
-    }
-    return isEqual;
+    return !r1->isNullAt(valueIndex) && !r2->isNullAt(valueIndex) &&
+           *r1->getLong(valueIndex) == *r2->getLong(valueIndex);
 }
 
 void CountFunction::open(StateDataViewStore* store)
@@ -40,20 +25,14 @@ void CountFunction::open(StateDataViewStore* store)
 
 void CountFunction::accumulate(RowData* accInput)
 {
-    if (isCountStar) {
-        if (!valueIsNull) {
-            aggCount++;
-        }
-        return;
-    }
     bool shouldDoAccumulate = true;
-    if (hasFilter) {
+    if (!isCountStar && hasFilter) {
         bool isFilterNull = accInput->isNullAt(filterIndex);
         shouldDoAccumulate = !isFilterNull && *(accInput->getBool(filterIndex));
     }
     if (shouldDoAccumulate) {
-        if (aggIdx == -1 && valueIndex == -1) {
-            aggCount++;
+        if (isCountStar || aggIdx == -1) {
+            aggCount = valueIsNull ? 1L : aggCount + 1;
             valueIsNull = false;
         } else {
             bool isFieldNull = accInput->isNullAt(aggIdx);
@@ -77,11 +56,7 @@ void CountFunction::accumulate(omnistream::VectorBatch* input, const std::vector
     const auto filterData =
         hasFilterCol ? reinterpret_cast<omniruntime::vec::Vector<bool>*>(input->Get(filterIndex)) : nullptr;
 
-    // aggIdx is -1 for count(*) even when isCountStar was never set -- the row branch below
-    // treats "isCountStar || aggIdx == -1" as count-star, so guard the fetch the same way.
-    // Get(-1) indexes before the vector array; it only faults when that memory happens to be
-    // unmapped, which is why q17 ran (with a bad read) under some allocator configurations and
-    // segfaulted under others.
+    // COUNT(*) has no input column: aggIdx is -1 and must not be used to index the batch.
     omniruntime::vec::BaseVector* columnData = nullptr;
     if (!isCountStar && aggIdx >= 0) {
         columnData = input->Get(aggIdx);
@@ -121,8 +96,17 @@ void CountFunction::accumulate(omnistream::VectorBatch* input, const std::vector
 
 void CountFunction::retract(RowData* retractInput)
 {
+    if (!isCountStar && hasFilter && (retractInput->isNullAt(filterIndex) || !*retractInput->getBool(filterIndex))) {
+        return;
+    }
     if (isCountStar) {
         aggCount = !valueIsNull ? aggCount - 1 : aggCount;
+        return;
+    }
+    if (aggIdx == -1) {
+        // COUNT(*) has no input column, keep the same semantics as the batch overload.
+        aggCount = aggCount != -1 ? aggCount - 1 : aggCount;
+        valueIsNull = false;
         return;
     }
     bool isFieldNull = retractInput->isNullAt(aggIdx);
@@ -133,13 +117,18 @@ void CountFunction::retract(RowData* retractInput)
 
 void CountFunction::retract(omnistream::VectorBatch* input, const std::vector<int>& indices)
 {
-    // Same guard as accumulate: aggIdx == -1 means count-star, and Get(-1) is out of bounds.
-    // Also initialise columnData -- it was left uninitialised when the fetch was skipped.
+    auto* filterData = hasFilter && !isCountStar
+                           ? reinterpret_cast<omniruntime::vec::Vector<bool>*>(input->Get(filterIndex))
+                           : nullptr;
+    // COUNT(*) has no input column: aggIdx is -1 and must not be used to index the batch.
     omniruntime::vec::BaseVector* columnData = nullptr;
     if (!isCountStar && aggIdx >= 0) {
         columnData = input->Get(aggIdx);
     }
     for (int rowIndex : indices) {
+        if (filterData && (filterData->IsNull(rowIndex) || !filterData->GetValue(rowIndex))) {
+            continue;
+        }
         if (isCountStar || aggIdx == -1) {
             aggCount = aggCount != -1 ? aggCount - 1 : aggCount;
             valueIsNull = false;
@@ -160,9 +149,9 @@ void CountFunction::merge(RowData* otherAcc)
 
 void CountFunction::setAccumulators(RowData* acc)
 {
-    valueIsNull = acc->isNullAt(accIndex); // true
-    aggCount = valueIsNull ? -1L : *acc->getLong(accIndex);
-    LOG("Set Acc. Count:  " << aggCount << " countIsNull: " << valueIndex);
+    aggCount = acc->isNullAt(accIndex) ? 0L : *acc->getLong(accIndex);
+    valueIsNull = false;
+    LOG("Set Acc. Count:  " << aggCount);
 }
 
 void CountFunction::resetAccumulators()

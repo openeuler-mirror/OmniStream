@@ -50,11 +50,14 @@
 #include "runtime/state/InternalKeyContextImpl.h"
 #include "runtime/state/VoidNamespaceSerializer.h"
 #include "table/typeutils/VectorBatchSerializer.h"
+#include "table/typeutils/RowDataIntPairSerializer.h"
 #include "core/typeutils/LongSerializer.h"
 #include "core/typeutils/MapSerializer.h"
 #include "core/typeutils/ListSerializer.h"
+#include "table/typeutils/SortedMapValue.h"
 #include "core/api/common/state/RestoreStateDescriptor.h"
 #include <xxhash.h>
+#include "table/runtime/operators/join/interval/IntervalJoinCache.h"
 
 using namespace omniruntime::type;
 /*
@@ -140,6 +143,23 @@ public:
                         reinterpret_cast<CopyOnWriteStateTable<K, VoidNamespace, emhash7::HashMap<std::string, int>*>*>(
                             stateTablePtr);
                     delete stateTable;
+                } else if (keyId == BackendDataType::VARCHAR_BK && valueId == BackendDataType::EXTERNAL_BIGINT_BK) {
+                    auto stateTable = reinterpret_cast<
+                        CopyOnWriteStateTable<K, VoidNamespace, emhash7::HashMap<std::u32string, int64_t>*>*>(
+                        stateTablePtr);
+                    delete stateTable;
+                } else if (keyId == BackendDataType::VARCHAR_BK && valueId == BackendDataType::VARCHAR_BK) {
+                    // JSON_OBJECTAGG: MapView<VoidNamespace, std::string, std::string>.
+                    auto stateTable = reinterpret_cast<
+                        CopyOnWriteStateTable<K, VoidNamespace, emhash7::HashMap<std::string, std::string>*>*>(
+                        stateTablePtr);
+                    delete stateTable;
+                } else if (keyId == BackendDataType::BIGINT_BK && valueId == BackendDataType::VARCHAR_BK) {
+                    // JSON_ARRAYAGG: MapView<VoidNamespace, long, std::string>.
+                    auto stateTable = reinterpret_cast<
+                        CopyOnWriteStateTable<K, VoidNamespace, emhash7::HashMap<int64_t, std::string>*>*>(
+                        stateTablePtr);
+                    delete stateTable;
                 } else if (keyId == BackendDataType::INT_BK && valueId == BackendDataType::INT_BK) {
                     auto stateTable =
                         reinterpret_cast<CopyOnWriteStateTable<K, VoidNamespace, emhash7::HashMap<int, int>*>*>(
@@ -150,10 +170,52 @@ public:
                         reinterpret_cast<CopyOnWriteStateTable<K, VoidNamespace, emhash7::HashMap<int64_t, int64_t>*>*>(
                             stateTablePtr);
                     delete stateTable;
-                } else if (keyId == BackendDataType::ROW_BK && valueId == BackendDataType::ROW_LIST_BK) {
+                } else if (keyId == BackendDataType::BIGINT_BK && valueId == BackendDataType::ROW_BK) {
                     auto stateTable = reinterpret_cast<
-                        CopyOnWriteStateTable<K, VoidNamespace, emhash7::HashMap<RowData*, std::vector<RowData*>*>*>*>(
+                        CopyOnWriteStateTable<K, VoidNamespace, emhash7::HashMap<int64_t, RowData*>*>*>(stateTablePtr);
+                    delete stateTable;
+                } else if (keyId == BackendDataType::BIGINT_BK && valueId == BackendDataType::ROW_LIST_BK) {
+                    delete reinterpret_cast<
+                        CopyOnWriteStateTable<K, VoidNamespace, emhash7::HashMap<int64_t, std::vector<RowData*>*>*>*>(
                         stateTablePtr);
+                } else if (keyId == BackendDataType::ROW_BK && valueId == BackendDataType::ROW_LIST_BK) {
+                    if (nsId == BackendDataType::BIGINT_BK) {
+                        // Window rank "window_rank": MapState<RowData, List<RowData>>
+                        // partitioned by the window-end namespace.
+                        auto stateTable = reinterpret_cast<
+                            CopyOnWriteStateTable<K, int64_t, emhash7::HashMap<RowData*, std::vector<RowData*>*>*>*>(
+                            stateTablePtr);
+                        delete stateTable;
+                    } else {
+                        auto stateTable = reinterpret_cast<CopyOnWriteStateTable<
+                            K,
+                            VoidNamespace,
+                            emhash7::HashMap<RowData*, std::vector<RowData*>*>*>*>(stateTablePtr);
+                        delete stateTable;
+                    }
+                } else if (keyId == BackendDataType::ROW_BK && valueId == BackendDataType::ROW_INT_PAIR_BK) {
+                    auto stateTable = reinterpret_cast<
+                        CopyOnWriteStateTable<K, VoidNamespace, emhash7::HashMap<RowData*, RowDataIntPair*>*>*>(
+                        stateTablePtr);
+                    delete stateTable;
+                } else if (keyId == BackendDataType::BIGINT_BK && valueId == BackendDataType::INTERVAL_JOIN_CACHE_BK) {
+                    auto stateTable = reinterpret_cast<CopyOnWriteStateTable<
+                        K,
+                        VoidNamespace,
+                        emhash7::HashMap<int64_t, std::shared_ptr<IntervalJoinCache>>*>*>(stateTablePtr);
+                    delete stateTable;
+                } else if (keyId == BackendDataType::XXHASH128_BK && valueId == BackendDataType::TUPLE_INT32_INT64) {
+                    auto stateTable = reinterpret_cast<CopyOnWriteStateTable<
+                        K,
+                        VoidNamespace,
+                        emhash7::HashMap<XXH128_hash_t, std::tuple<int32_t, int64_t>>*>*>(stateTablePtr);
+                    delete stateTable;
+                } else if (
+                    keyId == BackendDataType::XXHASH128_BK && valueId == BackendDataType::TUPLE_INT32_INT32_INT64) {
+                    auto stateTable = reinterpret_cast<CopyOnWriteStateTable<
+                        K,
+                        VoidNamespace,
+                        emhash7::HashMap<XXH128_hash_t, std::tuple<int32_t, int32_t, int64_t>>*>*>(stateTablePtr);
                     delete stateTable;
                 } else if (keyId == BackendDataType::TIME_WINDOW_BK && valueId == BackendDataType::TIME_WINDOW_BK) {
                     auto stateTable = reinterpret_cast<
@@ -194,6 +256,11 @@ public:
                     } else {
                         delete reinterpret_cast<CopyOnWriteStateTable<K, VoidNamespace, RowData*>*>(stateTablePtr);
                     }
+                } else if (dataId == BackendDataType::ROW_LIST_BK) {
+                    auto stateTable =
+                        reinterpret_cast<CopyOnWriteStateTable<K, VoidNamespace, std::vector<RowData*>*>*>(
+                            stateTablePtr);
+                    delete stateTable;
                 } else if (dataId == BackendDataType::SET_LONG) {
                     auto stateTable =
                         reinterpret_cast<CopyOnWriteStateTable<K, VoidNamespace, std::vector<long>*>*>(stateTablePtr);
@@ -201,6 +268,10 @@ public:
                 } else if (dataId == BackendDataType::EXTERNAL_BIGINT_BK) {
                     auto stateTable =
                         reinterpret_cast<CopyOnWriteStateTable<K, VoidNamespace, int64_t>*>(stateTablePtr);
+                    delete stateTable;
+                } else if (dataId == BackendDataType::SORTED_MAP_BK) {
+                    auto stateTable =
+                        reinterpret_cast<CopyOnWriteStateTable<K, VoidNamespace, SortedMapValue*>*>(stateTablePtr);
                     delete stateTable;
                 } else {
                     NOT_IMPL_EXCEPTION;
@@ -611,6 +682,14 @@ uintptr_t HeapKeyedStateBackend<K>::createOrUpdateInternalState(
             "stateDescType is StateDescriptor::Type::MAP " << ", keyId " << keyId << " , value id " << valueId);
 
         if (namespaceSerializer->getBackendId() != BackendDataType::VOID_NAMESPACE_BK) {
+            // Window rank: MapState<RowData sortKey, List<RowData>> partitioned by the
+            // window-end namespace (LongSerializer), mirroring Flink's
+            // WindowMapState<Long, List<RowData>> in WindowRankProcessor.
+            if (namespaceSerializer->getBackendId() == BackendDataType::BIGINT_BK && keyId == BackendDataType::ROW_BK &&
+                valueId == BackendDataType::ROW_LIST_BK) {
+                return (uintptr_t)createOrUpdateInternalMapState<int64_t, RowData*, std::vector<RowData*>*>(
+                    namespaceSerializer, stateDesc);
+            }
             NOT_IMPL_EXCEPTION;
         }
         //<N, UK, UV>
@@ -620,8 +699,22 @@ uintptr_t HeapKeyedStateBackend<K>::createOrUpdateInternalState(
         } else if (keyId == BackendDataType::BIGINT_BK && valueId == BackendDataType::BIGINT_BK) {
             return (uintptr_t)createOrUpdateInternalMapState<VoidNamespace, int64_t, int64_t>(
                 namespaceSerializer, stateDesc);
+        } else if (keyId == BackendDataType::BIGINT_BK && valueId == BackendDataType::ROW_BK) {
+            return (uintptr_t)createOrUpdateInternalMapState<VoidNamespace, int64_t, RowData*>(
+                namespaceSerializer, stateDesc);
         } else if (keyId == BackendDataType::VARCHAR_BK && valueId == BackendDataType::INT_BK) {
             return (uintptr_t)createOrUpdateInternalMapState<VoidNamespace, std::string, int32_t>(
+                namespaceSerializer, stateDesc);
+        } else if (keyId == BackendDataType::VARCHAR_BK && valueId == BackendDataType::EXTERNAL_BIGINT_BK) {
+            return (uintptr_t)createOrUpdateInternalMapState<VoidNamespace, std::u32string, int64_t>(
+                namespaceSerializer, stateDesc);
+        } else if (keyId == BackendDataType::VARCHAR_BK && valueId == BackendDataType::VARCHAR_BK) {
+            // JSON_OBJECTAGG: MapView<VoidNamespace, std::string, std::string> (key -> value JSON text).
+            return (uintptr_t)createOrUpdateInternalMapState<VoidNamespace, std::string, std::string>(
+                namespaceSerializer, stateDesc);
+        } else if (keyId == BackendDataType::BIGINT_BK && valueId == BackendDataType::VARCHAR_BK) {
+            // JSON_ARRAYAGG: MapView<VoidNamespace, long, std::string> (insertion index -> element JSON text).
+            return (uintptr_t)createOrUpdateInternalMapState<VoidNamespace, int64_t, std::string>(
                 namespaceSerializer, stateDesc);
         } else if (keyId == BackendDataType::ROW_BK && valueId == BackendDataType::INT_BK) {
             return (uintptr_t)createOrUpdateInternalMapState<VoidNamespace, RowData*, int32_t>(
@@ -642,9 +735,28 @@ uintptr_t HeapKeyedStateBackend<K>::createOrUpdateInternalState(
         } else if (keyId == BackendDataType::TIME_WINDOW_BK && valueId == BackendDataType::TIME_WINDOW_BK) {
             return (uintptr_t)createOrUpdateInternalMapState<VoidNamespace, TimeWindow, TimeWindow>(
                 namespaceSerializer, stateDesc);
+        } else if (keyId == BackendDataType::BIGINT_BK && valueId == BackendDataType::ROW_LIST_BK) {
+            return (uintptr_t)createOrUpdateInternalMapState<VoidNamespace, int64_t, std::vector<RowData*>*>(
+                namespaceSerializer, stateDesc);
         } else if (keyId == BackendDataType::ROW_BK && valueId == BackendDataType::ROW_LIST_BK) {
             return (uintptr_t)createOrUpdateInternalMapState<VoidNamespace, RowData*, std::vector<RowData*>*>(
                 namespaceSerializer, stateDesc);
+        } else if (keyId == BackendDataType::ROW_BK && valueId == BackendDataType::ROW_INT_PAIR_BK) {
+            // UpdatableTopNFunction's "data-state-with-update": MapState<rowKey, RowDataIntPair>.
+            return (uintptr_t)createOrUpdateInternalMapState<VoidNamespace, RowData*, RowDataIntPair*>(
+                namespaceSerializer, stateDesc);
+        } else if (keyId == BackendDataType::BIGINT_BK && valueId == BackendDataType::INTERVAL_JOIN_CACHE_BK) {
+            return (uintptr_t)
+                createOrUpdateInternalMapState<VoidNamespace, int64_t, std::shared_ptr<IntervalJoinCache>>(
+                    namespaceSerializer, stateDesc);
+        } else if (keyId == BackendDataType::XXHASH128_BK && valueId == BackendDataType::TUPLE_INT32_INT64) {
+            return (uintptr_t)
+                createOrUpdateInternalMapState<VoidNamespace, XXH128_hash_t, std::tuple<int32_t, int64_t>>(
+                    namespaceSerializer, stateDesc);
+        } else if (keyId == BackendDataType::XXHASH128_BK && valueId == BackendDataType::TUPLE_INT32_INT32_INT64) {
+            return (uintptr_t)
+                createOrUpdateInternalMapState<VoidNamespace, XXH128_hash_t, std::tuple<int32_t, int32_t, int64_t>>(
+                    namespaceSerializer, stateDesc);
         } else if (keyId == BackendDataType::VARCHAR_BK && valueId == BackendDataType::OBJECT_BK) {
             return (uintptr_t)createOrUpdateInternalMapState<VoidNamespace, Object*, Object*>(
                 namespaceSerializer, stateDesc);
@@ -671,6 +783,10 @@ uintptr_t HeapKeyedStateBackend<K>::createOrUpdateInternalState(
             return (uintptr_t)createOrUpdateInternalValueState<TimeWindow, RowData*>(namespaceSerializer, stateDesc);
         } else if (dataId == BackendDataType::ROW_BK) {
             return (uintptr_t)createOrUpdateInternalValueState<VoidNamespace, RowData*>(namespaceSerializer, stateDesc);
+        } else if (dataId == BackendDataType::ROW_LIST_BK) {
+            // ValueState<List<RowData>> (e.g. SinkUpsertMaterializer "values")
+            return (uintptr_t)createOrUpdateInternalValueState<VoidNamespace, std::vector<RowData*>*>(
+                namespaceSerializer, stateDesc);
         } else if (dataId == BackendDataType::INT_BK) {
             return (uintptr_t)createOrUpdateInternalValueState<VoidNamespace, int32_t>(namespaceSerializer, stateDesc);
         } else if (dataId == BackendDataType::BIGINT_BK) {
@@ -684,6 +800,9 @@ uintptr_t HeapKeyedStateBackend<K>::createOrUpdateInternalState(
             return (uintptr_t)createOrUpdateInternalValueState<VoidNamespace, Object*>(namespaceSerializer, stateDesc);
         } else if (dataId == BackendDataType::SET_LONG) {
             return (uintptr_t)createOrUpdateInternalValueState<VoidNamespace, std::vector<long>*>(
+                namespaceSerializer, stateDesc);
+        } else if (dataId == BackendDataType::SORTED_MAP_BK) {
+            return (uintptr_t)createOrUpdateInternalValueState<VoidNamespace, SortedMapValue*>(
                 namespaceSerializer, stateDesc);
         } else if (dataId == BackendDataType::EXTERNAL_BIGINT_BK) {
             return (uintptr_t)createOrUpdateInternalValueState<VoidNamespace, int64_t>(namespaceSerializer, stateDesc);

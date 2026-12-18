@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "core/memory/DataInputDeserializer.h"
+#include "core/typeutils/LongSerializer.h"
 #include "core/typeutils/TypeSerializer.h"
 #include "core/utils/ByteView.h"
 #include "runtime/checkpoint/CheckpointOptions.h"
@@ -90,6 +91,43 @@ public:
         Emit&&)
     {
     }
+};
+
+class StaticEmittingHooks : public omnistream::VectorBatchSaveHooks {
+public:
+    std::vector<omnistream::VectorBatchSaveStateContext> buildSaveStateContexts(
+        FullSnapshotResources&, const omnistream::VectorBatchSavePlan&) override
+    {
+        std::vector<omnistream::VectorBatchSaveStateContext> contexts(1);
+        auto& context = contexts[0];
+        context.writable = true;
+        context.mappedKvStateId = 0;
+        context.stateType = omnistream::VectorBatchStateType::KV_TRANSFORM;
+        context.valueSerializer = LongSerializer::INSTANCE;
+        context.sourceValueSerializer = LongSerializer::INSTANCE;
+        return contexts;
+    }
+
+    template <typename Emit>
+    void convertKVRowData(
+        const KeyValueStateIterator::CurrentEntry&,
+        const omnistream::VectorBatchSaveStateContext& context,
+        const omnistream::VectorBatchSavePlan&,
+        Emit&& output)
+    {
+        ++convertCalls;
+        for (int8_t value = 1; value <= 2; ++value) {
+            omnistream::ConvertedEntry converted;
+            converted.context = &context;
+            converted.keyBytes = {value};
+            converted.valueBytes = {static_cast<int8_t>(value + 10)};
+            output(std::move(converted));
+            ++outputCalls;
+        }
+    }
+
+    int convertCalls = 0;
+    int outputCalls = 0;
 };
 
 class PassThroughSaveHooks : public omnistream::VectorBatchSaveHooks {
@@ -269,6 +307,41 @@ TEST_F(VectorBatchSaveFlowTest, ExecuteSavePassesThroughKvStateEntry)
 // ============================================================================
 // 正常路径：非 mainStateIds 的 entry 被跳过
 // ============================================================================
+
+TEST_F(VectorBatchSaveFlowTest, ExecuteSaveInvokesStaticTemplatedConversionHook)
+{
+    KeyGroupRange keyGroupRange(0, 0);
+    KeyGroupRangeOffsets offsets(keyGroupRange, {0LL});
+    CheckpointStateOutputStreamProxy stream(bridge_, 1L, checkpointOptions_);
+
+    omnistream::VectorBatchSavePlan plan;
+    plan.targetMetaInfos = {makeMetaInfo("testState")};
+    plan.mainStateIds = {0};
+
+    StaticEmittingHooks hooks;
+    MockFullSnapshotResources resources;
+    auto mockIterator = std::make_shared<NiceMock<MockKeyValueStateIterator>>();
+    const auto key = std::vector<int8_t>{0x10};
+    const auto value = std::vector<int8_t>{0x20};
+    KeyValueStateIterator::CurrentEntry entry;
+    entry.key = ByteView(key.data(), key.size());
+    entry.value = ByteView(value.data(), value.size());
+    entry.keyGroup = 0;
+    entry.kvStateId = 0;
+    entry.newKeyGroup = false;
+    entry.newKeyValueState = false;
+
+    EXPECT_CALL(*mockIterator, isValid()).WillOnce(Return(true)).WillOnce(Return(false));
+    EXPECT_CALL(*mockIterator, current()).WillRepeatedly(ReturnRef(entry));
+    EXPECT_CALL(*mockIterator, next()).Times(1);
+    EXPECT_CALL(*mockIterator, close()).Times(1);
+    EXPECT_CALL(resources, createKVStateIterator()).WillOnce(Return(mockIterator));
+    EXPECT_CALL(*bridge_, WriteSavepointOutputStreamDirect(_, _, _)).Times(testing::AtLeast(0));
+
+    EXPECT_NO_THROW(omnistream::VectorBatchSaveFlow::executeSave(hooks, plan, stream, offsets, resources, ""));
+    EXPECT_EQ(hooks.convertCalls, 1);
+    EXPECT_EQ(hooks.outputCalls, 2);
+}
 
 TEST_F(VectorBatchSaveFlowTest, ExecuteSaveSkipsNonMainStateEntries)
 {

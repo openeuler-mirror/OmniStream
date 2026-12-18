@@ -54,13 +54,13 @@ omnistream::SerializedBatchInfo omnistream::VectorBatchSerializationUtils::seria
         DataTypeId dataType = colVector->GetTypeId();
         Encoding encoding = colVector->GetEncoding();
         if (encoding == OMNI_FLAT) {
-            if (dataType == OMNI_CHAR || dataType == OMNI_VARCHAR) {
+            if (dataType == OMNI_CHAR || dataType == OMNI_VARCHAR || dataType == OMNI_VARBINARY) {
                 serializeCharVector(colVector, buffer, batchSize);
             } else {
                 serializePrimitiveVector(colVector, buffer, batchSize);
             }
         } else if (encoding == OMNI_DICTIONARY) {
-            if (dataType == OMNI_CHAR || dataType == OMNI_VARCHAR) {
+            if (dataType == OMNI_CHAR || dataType == OMNI_VARCHAR || dataType == OMNI_VARBINARY) {
                 serializeStringDictionaryContainerVector(colVector, buffer, batchSize);
             } else {
                 throw std::runtime_error("Encoding not supported");
@@ -128,7 +128,7 @@ int32_t omnistream::VectorBatchSerializationUtils::calculateVectorSerializableSi
     int32_t dataSize = 0;
 
     if (encoding == OMNI_FLAT) {
-        if (dataType == OMNI_VARCHAR || dataType == OMNI_CHAR) {
+        if (dataType == OMNI_VARCHAR || dataType == OMNI_CHAR || dataType == OMNI_VARBINARY) {
             dataSize = calculateCharDataSize(baseVector);
         } else {
             dataSize = calculatePrimitiveDataSize(baseVector);
@@ -156,6 +156,12 @@ int32_t omnistream::VectorBatchSerializationUtils::calculateVectorBatchPayloadSi
 
     for (int32_t i = 0; i < vectorCount; i++) {
         BaseVector* columnVector = vectorBatch->Get(i);
+        // Local operators can append constants and maps that need no network encoding.
+        if (columnVector != nullptr &&
+            (columnVector->GetEncoding() == OMNI_ENCODING_CONST || columnVector->GetTypeId() == OMNI_MAP)) {
+            totalSize += columnVector->inMemoryBytes();
+            continue;
+        }
         totalSize += calculateVectorSerializableSize(columnVector);
     }
     return totalSize;
@@ -170,15 +176,22 @@ int32_t omnistream::VectorBatchSerializationUtils::calculatePrimitiveDataSize(Ba
         case OMNI_LONG:
         case OMNI_DATE64:
         case OMNI_TIME64:
+        case OMNI_TIME_WITHOUT_TIME_ZONE:
+        case OMNI_TIMESTAMP_WITHOUT_TIME_ZONE:
+        case OMNI_TIMESTAMP_WITH_TIME_ZONE:
+        case OMNI_TIMESTAMP_WITH_LOCAL_TIME_ZONE:
+        case OMNI_INTERVAL_DAY_TIME:
         case OMNI_TIMESTAMP:
         case OMNI_DECIMAL64: return sizeof(int64_t) * size;
 
         case OMNI_INT:
+        case OMNI_INTERVAL_MONTHS:
         case OMNI_DATE32: return sizeof(int32_t) * size;
 
         case OMNI_SHORT: return sizeof(int16_t) * size;
 
         case OMNI_DOUBLE: return sizeof(double) * size;
+        case OMNI_FLOAT: return sizeof(float) * size;
         case OMNI_BOOLEAN: return sizeof(bool) * size;
         case OMNI_DECIMAL128: return sizeof(Decimal128) * size;
 
@@ -226,15 +239,22 @@ void omnistream::VectorBatchSerializationUtils::serializePrimitiveVector(
         case OMNI_LONG:
         case OMNI_DATE64:
         case OMNI_TIME64:
+        case OMNI_TIME_WITHOUT_TIME_ZONE:
+        case OMNI_TIMESTAMP_WITHOUT_TIME_ZONE:
+        case OMNI_TIMESTAMP_WITH_TIME_ZONE:
+        case OMNI_TIMESTAMP_WITH_LOCAL_TIME_ZONE:
+        case OMNI_INTERVAL_DAY_TIME:
         case OMNI_TIMESTAMP:
         case OMNI_DECIMAL64: serializeInt64(baseVector, buffer, bufferSize); break;
 
         case OMNI_INT:
+        case OMNI_INTERVAL_MONTHS:
         case OMNI_DATE32: serializeInt32(baseVector, buffer, bufferSize); break;
 
         case OMNI_SHORT: serializeInt16(baseVector, buffer, bufferSize); break;
 
         case OMNI_DOUBLE: serializeDouble(baseVector, buffer, bufferSize); break;
+        case OMNI_FLOAT: serializeFloat(baseVector, buffer, bufferSize); break;
         case OMNI_BOOLEAN: serializeBool(baseVector, buffer, bufferSize); break;
         case OMNI_DECIMAL128: serializeDecimal128(baseVector, buffer, bufferSize); break;
         default:
@@ -339,6 +359,20 @@ void omnistream::VectorBatchSerializationUtils::serializeDouble(
     Vector<double>* vectorDouble = static_cast<Vector<double>*>(baseVector);
     double* data = UnsafeVector::GetRawValues(vectorDouble);
     int32_t size = sizeof(double) * baseVector->GetSize();
+    auto ret = memcpy_s(buffer, bufferSize, data, size);
+    if (ret != EOK) {
+        throw std::runtime_error("memcpy_s failed");
+    }
+    buffer += size;
+}
+
+void omnistream::VectorBatchSerializationUtils::serializeFloat(
+    BaseVector* baseVector, uint8_t*& buffer, int32_t bufferSize)
+{
+    // FLOAT(19) 现在可以由 CSV source 直接产出（Vector<float>），跨 task 传输时需要与 DOUBLE 对称的序列化。
+    Vector<float>* vectorFloat = static_cast<Vector<float>*>(baseVector);
+    float* data = UnsafeVector::GetRawValues(vectorFloat);
+    int32_t size = sizeof(float) * baseVector->GetSize();
     auto ret = memcpy_s(buffer, bufferSize, data, size);
     if (ret != EOK) {
         throw std::runtime_error("memcpy_s failed");

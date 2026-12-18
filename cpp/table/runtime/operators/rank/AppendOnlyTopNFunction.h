@@ -22,6 +22,7 @@
 
 #include "AbstractTopNFunction.h"
 #include "AppendOnlyTopNHelper.h"
+#include "table/typeutils/SortKeyCmp.h"
 #include "core/api/common/state/MapState.h"
 #include "core/api/common/state/MapStateDescriptor.h"
 #include "runtime/state/VoidNamespace.h"
@@ -46,10 +47,22 @@ public:
         const nlohmann::json& rankConfig, bool metadataCache = true, bool batchWrites = true)
         : AbstractTopNFunction<K>(rankConfig),
           partitionKeySelector(this->partitionKeyTypeIds, this->partitionKeyIndices),
+          sortKeySelector(std::vector<int32_t>(this->sortKeyTypeIds.begin(), this->sortKeyTypeIds.end()),
+              this->sortKeyIndices),
+          sortKeyCmp(this->sortKeyTypeIds, this->sortOrder, this->sortNullsIsLast),
+          sortLimit_(this->partitionKeyIndices.empty() && !this->sortKeyIndices.empty()),
           cacheRequested_(metadataCache),
           batchWrites_(batchWrites)
     {
-        if (this->sortKeyTypeIds.size() != 1 || this->sortKeyTypeIds[0] != OMNI_LONG || this->sortOrder[0]) {
+        // An empty sort key list is the streaming Limit shape (SortSpec.ANY):
+        // every row ranks in arrival order within one constant group - all sort
+        // comparisons degenerate to "equal" (FirstN semantics). The general
+        // shape supports a single BIGINT descending key only.
+        if (!sortLimit_ && this->sortKeyTypeIds.size() > 1) {
+            NOT_IMPL_EXCEPTION;
+        }
+        if (!sortLimit_ && this->sortKeyTypeIds.size() == 1 &&
+            (this->sortKeyTypeIds[0] != OMNI_LONG || this->sortOrder[0])) {
             NOT_IMPL_EXCEPTION;
         }
     }
@@ -71,11 +84,15 @@ public:
     void open(const Configuration& context) override
     {
         releaseMetadata();
-        cacheEnabled_ = cacheRequested_ && this->isConstantRankEnd && this->rankEnd > 0 &&
-                        this->partitionKeyTypeIds.size() == 1 && this->partitionKeyTypeIds[0] == OMNI_LONG;
+        cacheEnabled_ = cacheRequested_ && !this->sortKeyIndices.empty() && this->isConstantRankEnd &&
+                        this->rankEnd > 0 && this->partitionKeyTypeIds.size() == 1 &&
+                        this->partitionKeyTypeIds[0] == OMNI_LONG;
         // 构造 MapState key（sort key）的 RowType 与序列化器。
-        // 当前仅支持单个排序字段。
-        std::vector<std::string> sortTypeNames{(*this->inputTypeNames)[this->sortKeyIndices[0]]};
+        // Empty sort keys retain the target branch's streaming LIMIT state shape.
+        std::vector<std::string> sortTypeNames;
+        for (int index : this->sortKeyIndices) {
+            sortTypeNames.push_back((*this->inputTypeNames)[index]);
+        }
         omnistream::RowType sortKeyType(false, sortTypeNames);
         auto* sortKeySer = new RowDataSerializer(&sortKeyType);
 
@@ -125,7 +142,7 @@ public:
                     loadPartition(it->second);
                     touched.push_back(key);
                 }
-                considerRow(batch, i, it->second);
+                considerRow(batch, i, it->second, outputs, out);
             }
             rocksdb::WriteBatch writeBatch;
             auto* pending = rocksBackend() && batchWrites_ ? &writeBatch : nullptr;
@@ -160,6 +177,7 @@ public:
     }
 
 private:
+    static constexpr size_t MAX_OUTPUT_BATCH_ROWS = 1024;
     using Helper = AppendOnlyTopNHelper<K>;
     using RowList = typename Helper::RowList;
     using RocksState = typename Helper::RocksState;
@@ -175,6 +193,9 @@ private:
     MapState<RowData*, RowList*>* dataState = nullptr;
     omnistream::StateType stateType_ = omnistream::StateType::UNKNOWN;
     KeySelector<K> partitionKeySelector;
+    KeySelector<RowData*> sortKeySelector;
+    SortKeyCmp sortKeyCmp;
+    const bool sortLimit_;
     // TODO: metadata_ 随任务处理的不同分区累计增长，长时间运行可能造成内存压力。
     // 后续增加容量限制和淘汰机制，并同步适配 knownEmptyStart_ 的缓存未命中判断；充分测试后再合入。
     std::unordered_map<int64_t, PartitionMeta> metadata_;
@@ -189,6 +210,43 @@ private:
         // clear() alone retains bucket storage. Swap releases that as well.
         decltype(metadata_){}.swap(metadata_);
     }
+    RowData* makeSortKey(bool isNull, int64_t value) const
+    {
+        return this->sortKeyIndices.empty() ? BinaryRowData::createBinaryRowDataWithMem(0)
+                                            : Helper::makeSortKey(isNull, value);
+    }
+
+    RowData* makeSortKey(const WorkItem& item) const
+    {
+        return sortLimit_ ? item.sortKey->copy() : makeSortKey(item.sortNull, item.sortValue);
+    }
+
+    bool strictlyBetter(const WorkItem& left, const WorkItem& right) const
+    {
+        return sortLimit_ ? sortKeyCmp(left.sortKey, right.sortKey)
+                          : Helper::strictlyBetter(Helper::nullsLast(this->sortNullsIsLast),
+                                left.sortNull, left.sortValue, right.sortNull, right.sortValue);
+    }
+
+    bool sameSortKey(const WorkItem& left, const WorkItem& right) const
+    {
+        return sortLimit_ ? !sortKeyCmp(left.sortKey, right.sortKey) && !sortKeyCmp(right.sortKey, left.sortKey)
+                          : Helper::sameSortKey(left.sortNull, left.sortValue, right.sortNull, right.sortValue);
+    }
+
+    LoadedGroup* findLoaded(PartitionWork& active, const WorkItem& item)
+    {
+        if (!sortLimit_) {
+            return Helper::findLoaded(active, item.sortNull, item.sortValue);
+        }
+        auto group = std::lower_bound(active.loadedGroups.begin(), active.loadedGroups.end(), item.sortKey,
+            [&](const LoadedGroup& candidate, RowData* key) { return sortKeyCmp(candidate.sortKey, key); });
+        if (group != active.loadedGroups.end() && !sortKeyCmp(item.sortKey, group->sortKey)) {
+            return &*group;
+        }
+        return nullptr;
+    }
+
     // 判断当前状态后端是否为 RocksDB。
     bool rocksBackend() const
     {
@@ -234,7 +292,9 @@ private:
             group.sortKey = entry.first;
             group.rows = entry.second;
             group.rowCount = static_cast<int64_t>(group.rows->size());
-            Helper::readSortKey(group.sortKey, group.sortNull, group.sortValue);
+            if (!sortLimit_ && !this->sortKeyIndices.empty()) {
+                Helper::readSortKey(group.sortKey, group.sortNull, group.sortValue);
+            }
             if (rocksBackend()) {
                 // entriesCache's emhash owns its pointer keys; the values
                 // are independent row-list copies owned by this batch.
@@ -244,6 +304,9 @@ private:
         }
         std::stable_sort(
             active.loadedGroups.begin(), active.loadedGroups.end(), [&](const LoadedGroup& a, const LoadedGroup& b) {
+                if (sortLimit_) {
+                    return sortKeyCmp(a.sortKey, b.sortKey);
+                }
                 return Helper::strictlyBetter(
                     Helper::nullsLast(this->sortNullsIsLast), a.sortNull, a.sortValue, b.sortNull, b.sortValue);
             });
@@ -251,33 +314,39 @@ private:
     }
 
     // 将当前输入行按排序规则纳入该分区的 TopN 候选集。
-    void considerRow(omnistream::VectorBatch* batch, int row, PartitionWork& active)
+    void considerRow(omnistream::VectorBatch* batch, int row, PartitionWork& active,
+        std::vector<AppendOnlyTopNOutputRow>& outputs, TimestampedCollector& out)
     {
         WorkItem item;
         item.fromBatch = true;
         item.batchRow = row;
         item.timestamp = batch->getTimestamp(row);
-        Helper::readBatchSort(batch, this->sortKeyIndices[0], row, item.sortNull, item.sortValue);
+        std::unique_ptr<RowData> sortKey;
+        if (sortLimit_) {
+            sortKey.reset(sortKeySelector.getKey(batch, row));
+            item.sortKey = sortKey.get();
+        } else if (!this->sortKeyIndices.empty()) {
+            Helper::readBatchSort(batch, this->sortKeyIndices[0], row, item.sortNull, item.sortValue);
+        }
         const auto limit = static_cast<uint64_t>(this->rankEnd);
         if (active.rows.size() >= limit) {
             const auto& worst = active.rows.back();
-            if (!Helper::strictlyBetter(
-                    Helper::nullsLast(this->sortNullsIsLast),
-                    item.sortNull,
-                    item.sortValue,
-                    worst.sortNull,
-                    worst.sortValue)) {
+            if (!strictlyBetter(item, worst)) {
                 return;
             }
         }
         auto pos = active.rows.begin();
-        while (pos != active.rows.end() && !Helper::strictlyBetter(
-                                               Helper::nullsLast(this->sortNullsIsLast),
-                                               item.sortNull,
-                                               item.sortValue,
-                                               pos->sortNull,
-                                               pos->sortValue)) {
-            ++pos;
+        if (sortLimit_) {
+            pos = std::upper_bound(active.rows.begin(), active.rows.end(), item,
+                [&](const WorkItem& a, const WorkItem& b) { return strictlyBetter(a, b); });
+        } else {
+            while (pos != active.rows.end() && !strictlyBetter(item, *pos)) {
+                ++pos;
+            }
+        }
+        if (sortLimit_) {
+            emitSortLimitChanges(batch, active, pos, item, active.rows.size() >= limit, outputs, out);
+            active.inputSortKeys.push_back(std::move(sortKey));
         }
         active.rows.insert(pos, item);
         if (active.rows.size() > limit) {
@@ -286,6 +355,44 @@ private:
             if (!dropped.fromBatch) {
                 active.evicted.push_back(dropped);
             }
+        }
+    }
+
+    // Only the output policy differs for global SortLimit. State groups and
+    // old-row resolution are shared with partitioned Rank.
+    void emitSortLimitChanges(omnistream::VectorBatch* batch, PartitionWork& active,
+        typename std::vector<WorkItem>::const_iterator pos, WorkItem incoming, bool full,
+        std::vector<AppendOnlyTopNOutputRow>& outputs, TimestampedCollector& out)
+    {
+        const int64_t timestamp = incoming.timestamp;
+        auto emit = [&](WorkItem row, int64_t rank, RowKind kind) {
+            Helper::resolveRow(dataState, rocksBackend(), active, row);
+            row.timestamp = timestamp;
+            OutputHelper::appendEmit(outputs, batch, row, rank, kind);
+            if (outputs.size() == MAX_OUTPUT_BATCH_ROWS) {
+                this->collectOutputBatch(out, OutputHelper::build(outputs, *this->inputRowType, this->outputRankNumber));
+                outputs.clear();
+            }
+        };
+        if (!this->hasOffset()) {
+            if (full) {
+                emit(active.rows.back(), this->rankEnd, RowKind::DELETE);
+            }
+            emit(incoming, 0, RowKind::INSERT);
+            return;
+        }
+        int64_t rank = std::distance(active.rows.cbegin(), pos) + 1;
+        for (; pos != active.rows.cend(); ++pos, ++rank) {
+            if (this->isInRankRange(rank)) {
+                if (this->generateUpdateBefore) {
+                    emit(*pos, rank, RowKind::UPDATE_BEFORE);
+                }
+                emit(incoming, rank, RowKind::UPDATE_AFTER);
+            }
+            incoming = *pos;
+        }
+        if (!full && this->isInRankRange(rank)) {
+            emit(incoming, rank, RowKind::INSERT);
         }
     }
 
@@ -302,14 +409,12 @@ private:
             size_t end = first + 1;
             int64_t oldKept = front.fromBatch ? 0 : 1;
             int64_t newKept = front.fromBatch ? 1 : 0;
-            while (end < active.rows.size() &&
-                   Helper::sameSortKey(
-                       front.sortNull, front.sortValue, active.rows[end].sortNull, active.rows[end].sortValue)) {
+            while (end < active.rows.size() && sameSortKey(front, active.rows[end])) {
                 oldKept += active.rows[end].fromBatch ? 0 : 1;
                 newKept += active.rows[end].fromBatch ? 1 : 0;
                 ++end;
             }
-            auto* previous = Helper::findLoaded(active, front.sortNull, front.sortValue);
+            auto* previous = findLoaded(active, front);
             if (previous != nullptr) {
                 previous->kept = true;
             }
@@ -340,7 +445,7 @@ private:
             std::unique_ptr<RowData> key;
             RowData* sortKey = previous == nullptr ? nullptr : previous->sortKey;
             if (sortKey == nullptr) {
-                key.reset(Helper::makeSortKey(front.sortNull, front.sortValue));
+                key.reset(makeSortKey(front));
                 sortKey = key.get();
             }
             if (writeBatch != nullptr) {
@@ -371,7 +476,7 @@ private:
                 std::unique_ptr<RowData> key;
                 RowData* sortKey = previous.sortKey;
                 if (sortKey == nullptr) {
-                    key.reset(Helper::makeSortKey(previous.sortNull, previous.sortValue));
+                    key.reset(makeSortKey(previous.sortNull, previous.sortValue));
                     sortKey = key.get();
                 }
                 if (writeBatch != nullptr) {
@@ -411,7 +516,9 @@ private:
         rocksdb::WriteBatch* writeBatch)
     {
         ctx.setCurrentKey(active.key);
-        Helper::snapshotMetadata(active);
+        if (!sortLimit_) {
+            Helper::snapshotMetadata(active);
+        }
         if (!Helper::membershipChanged(active)) {
             return;
         }
@@ -419,11 +526,11 @@ private:
             if (!rocksBackend() || (dropped.oldRank >= this->rankStart && dropped.oldRank <= this->rankEnd)) {
                 Helper::resolveRow(dataState, rocksBackend(), active, dropped);
             }
-            if (dropped.oldRank >= this->rankStart && dropped.oldRank <= this->rankEnd) {
+            if (!sortLimit_ && dropped.oldRank >= this->rankStart && dropped.oldRank <= this->rankEnd) {
                 OutputHelper::appendRetract(outputs, dropped, this->generateUpdateBefore);
             }
         }
-        for (size_t i = 0; i < active.rows.size(); ++i) {
+        for (size_t i = 0; !sortLimit_ && i < active.rows.size(); ++i) {
             int64_t rank = static_cast<int64_t>(i) + 1;
             auto& item = active.rows[i];
             bool nowVisible = rank >= this->rankStart && rank <= this->rankEnd;

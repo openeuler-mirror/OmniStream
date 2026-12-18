@@ -211,6 +211,38 @@ TEST(StreamingJoinSavepointAdaptorTest, FlinkRestoreBuildsStandardRowStateMetada
     EXPECT_EQ(rightMapSerializer->getValueSerializer()->getBackendId(), BackendDataType::INT_BK);
 }
 
+TEST(StreamingJoinSavepointAdaptorTest, SaveAndRestoreRequireBothNonemptyInputSchemas)
+{
+    StreamingJoinSavepointAdaptor adaptor(FlinkSavepointAdaptorType::StreamingJoinNoUniqueKeyAdaptor);
+    const std::vector<nlohmann::json> invalidDescriptions{
+        {{"rightInputTypes", {"BIGINT"}}},
+        {{"leftInputTypes", "BIGINT"}, {"rightInputTypes", {"BIGINT"}}},
+        {{"leftInputTypes", nlohmann::json::array()}, {"rightInputTypes", {"BIGINT"}}},
+        {{"leftInputTypes", {"BIGINT"}}},
+        {{"leftInputTypes", {"BIGINT"}}, {"rightInputTypes", 1}},
+        {{"leftInputTypes", {"BIGINT"}}, {"rightInputTypes", nlohmann::json::array()}},
+    };
+    for (const auto& description : invalidDescriptions) {
+        EXPECT_THROW(adaptor.prepareForSave(description), std::runtime_error) << description.dump();
+        EXPECT_THROW(adaptor.prepareForRestore(description), std::runtime_error) << description.dump();
+    }
+    EXPECT_NO_THROW(adaptor.prepareForSave(innerDescription()));
+    EXPECT_NO_THROW(adaptor.prepareForRestore(innerDescription()));
+}
+
+TEST(StreamingJoinSavepointAdaptorTest, RejectsInvalidTypesOnEitherSideForSaveAndRestore)
+{
+    StreamingJoinSavepointAdaptor adaptor(FlinkSavepointAdaptorType::StreamingJoinNoUniqueKeyAdaptor);
+    for (const auto& badTypes : std::vector<nlohmann::json>{{""}, {"BIGINT", nullptr}, {"UNKNOWN"}}) {
+        EXPECT_THROW(
+            adaptor.prepareForSave({{"leftInputTypes", badTypes}, {"rightInputTypes", {"BIGINT"}}}),
+            std::runtime_error);
+        EXPECT_THROW(
+            adaptor.prepareForRestore({{"leftInputTypes", {"BIGINT"}}, {"rightInputTypes", badTypes}}),
+            std::runtime_error);
+    }
+}
+
 TEST(StreamingJoinSavepointAdaptorTest, PrepareRejectsMalformedAndUnsupportedInputTypes)
 {
     StreamingJoinSavepointAdaptor adaptor(FlinkSavepointAdaptorType::StreamingJoinNoUniqueKeyAdaptor);

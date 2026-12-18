@@ -160,7 +160,7 @@ public:
     explicit DummyInputChannel(std::shared_ptr<SingleInputGate> gate, InputChannelInfo info)
         : InputChannel(
               gate,
-              0,
+              info.getInputChannelIdx(),
               ResultPartitionIDPOD(),
               0,
               0,

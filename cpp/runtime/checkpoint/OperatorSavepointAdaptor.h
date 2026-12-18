@@ -13,6 +13,7 @@
 #pragma once
 
 #include <memory>
+#include <stdexcept>
 #include <vector>
 #include <string>
 #include <nlohmann/json.hpp>
@@ -35,7 +36,6 @@ class SavepointRestoreResultIterator;
 namespace omnistream {
 class OmniTaskBridge;
 class RestoreBackendDelegate;
-
 class OperatorSavepointAdaptor {
 public:
     virtual ~OperatorSavepointAdaptor() = default;

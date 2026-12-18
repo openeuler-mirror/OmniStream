@@ -54,7 +54,6 @@ public:
           taskType(taskType),
           inputFormat_(taskType == 1 ? inputGate->getInputFormat() : InputFormat::FLINK_ROW),
           currentRecordDeserializer(nullptr),
-          output_(nullptr),
           statusWatermarkValve_(this->inputGate->GetNumberOfInputChannels()),
           checkpointInterval(checkpointInterval)
     {
@@ -66,7 +65,6 @@ public:
         maxRowCount = 1000;
         timeout = 1000;
         initializeLogicalChannelIndexMap();
-        running_.exchange(true);
     }
 
     OmniAbstractStreamTaskNetworkInput(
@@ -81,7 +79,6 @@ public:
           taskType(taskType),
           inputFormat_(taskType == 1 ? inputGate->getInputFormat() : InputFormat::FLINK_ROW),
           currentRecordDeserializer(nullptr),
-          output_(nullptr),
           statusWatermarkValve_(this->inputGate->GetNumberOfInputChannels()),
           checkpointInterval(checkpointInterval)
     {
@@ -94,7 +91,6 @@ public:
         rowCount = 0;
         maxRowCount = 1000;
         timeout = 1000;
-        running_.exchange(true);
     }
 
     ~OmniAbstractStreamTaskNetworkInput() override
@@ -109,12 +105,6 @@ public:
 
         if (taskType == 1) {
             if (inputFormat_ == InputFormat::FLINK_ROW) {
-                if (!isStartTimer) {
-                    INFO_RELEASE("Start timer thread");
-                    timer_thread_ = std::thread(&OmniAbstractStreamTaskNetworkInput::timerThread, this);
-                    isStartTimer = true;
-                }
-                output_ = output;
                 return processForSQLFromOriginal(output);
             } else {
                 return processForSQL(output);
@@ -124,23 +114,6 @@ public:
         } else {
             INFO_RELEASE("Unknown taskType: " << taskType);
         }
-    }
-
-    void timerThread()
-    {
-        while (running_) {
-            std::unique_lock<std::mutex> lock(mutex_);
-            if (cv_.wait_for(lock, std::chrono::seconds(1), [this]() { return !running_ || rowList.empty(); })) {
-                if (!running_) break;
-            } else {
-                if (!rowList.empty()) {
-                    lock.unlock();
-                    INFO_RELEASE("Raw to Native, triggering by schedule");
-                    emitCurrentBatch(output_);
-                }
-            }
-        }
-        INFO_RELEASE("timer thread end");
     }
 
     std::shared_ptr<CompletableFuture> GetAvailableFuture() override
@@ -307,6 +280,7 @@ public:
     {
         auto buffer = static_cast<ReadOnlySlicedNetworkBuffer*>(bufferOrEvent->getBuffer());
         auto inputChannelInfo = bufferOrEvent->getChannelInfo();
+        lastChannel_ = inputChannelInfo;
         currentRecordDeserializer = getActiveSerializer(inputChannelInfo.getComplexId());
         if (currentRecordDeserializer == nullptr) {
             INFO_RELEASE("currentRecordDeserializer has already been released");
@@ -379,6 +353,9 @@ public:
                 }
             }
 
+            // PollNext may process a checkpoint barrier. Drain preceding rows on the
+            // mailbox thread before advancing the barrier or firing timers.
+            emitCurrentBatch(output);
             auto bufferOrEvent = inputGate->PollNext();
             if (bufferOrEvent) {
                 if (bufferOrEvent->isBuffer()) {
@@ -400,7 +377,14 @@ public:
         auto* element =
             reinterpret_cast<StreamElement*>(deserializationDelegate_->getInstance()); // 这里面包装的是BinaryRowData
         if (element->getTag() == StreamElementTag::TAG_WATERMARK) {
-            output->emitWatermark(reinterpret_cast<Watermark*>(element));
+            // A watermark must not overtake Java rows waiting for vector batch conversion.
+            emitCurrentBatch(output);
+            statusWatermarkValve_.inputWatermark(
+                reinterpret_cast<Watermark*>(element), getLogicalChannelIndex(lastChannel_), output);
+        } else if (element->getTag() == StreamElementTag::TAG_STREAM_STATUS) {
+            emitCurrentBatch(output);
+            statusWatermarkValve_.inputWatermarkStatus(
+                reinterpret_cast<WatermarkStatus*>(element), getLogicalChannelIndex(lastChannel_), output);
         } else {
             auto record = reinterpret_cast<StreamRecord*>(element);
             auto row = reinterpret_cast<BinaryRowData*>(record->getValue());
@@ -410,27 +394,20 @@ public:
                 batchStartTime = std::chrono::steady_clock::now();
             }
 
-            {
-                std::unique_lock<std::mutex> lock(mutex_);
-                if (rowList.empty()) {
-                    batchStartTime = std::chrono::steady_clock::now();
-                }
-
-                // 2.Push the row data into list
-                auto newRow = reinterpret_cast<BinaryRowData*>(row->copy());
-                rowList.push_back(newRow);
-                LOG("push in a record, size is " << rowList.size());
-                rowCount++;
-                numberOfRow++;
-            }
+            // 2.Push the row data into list
+            auto newRow = reinterpret_cast<BinaryRowData*>(row->copy());
+            rowList.push_back(newRow);
+            LOG("push in a record, size is " << rowList.size());
+            rowCount++;
+            numberOfRow++;
 
             // 3.Calculate the elapsed time
             auto currentTime = std::chrono::steady_clock::now();
             auto elapsedMs =
                 std::chrono::duration_cast<std::chrono::milliseconds>(currentTime - batchStartTime).count();
             // 4.If the number of records reaches the maximum capacity is reached
-            if (rowCount >= maxRowCount || elapsedMs >= timeout) {
-                LOG("Reach the maximum capacity or timeout, start to generate VectorBatch and send to output");
+            if (rowCount >= maxRowCount || elapsedMs >= timeout || currentRecordDeserializer == nullptr) {
+                LOG("Emit SQL batch at size, timeout or buffer boundary");
                 // 3. Convert the rowList to VectorBatch, send to output, and clear the state
                 emitCurrentBatch(output);
             }
@@ -447,17 +424,13 @@ public:
         StreamRecord* batchRecord = nullptr;
         const std::vector<std::string>& inputTypes =
             reinterpret_cast<BinaryRowDataSerializer*>(inSerializer)->getInputTypes();
-        {
-            std::unique_lock<std::mutex> lock(mutex_);
-            omnistream::VectorBatch* resultBatch = createOutputBatch(rowList, inputTypes);
-            batchRecord = new StreamRecord(resultBatch);
-            for (BinaryRowData* row : rowList) {
-                delete row;
-            }
-            rowList.clear();
-            rowCount = 0;
-            cv_.notify_one();
+        omnistream::VectorBatch* resultBatch = createOutputBatch(rowList, inputTypes);
+        batchRecord = new StreamRecord(resultBatch);
+        for (BinaryRowData* row : rowList) {
+            delete row;
         }
+        rowList.clear();
+        rowCount = 0;
         output->emitRecord(batchRecord);
 
         batchStartTime = std::chrono::steady_clock::now();
@@ -649,16 +622,11 @@ public:
 
     void close() override
     {
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            running_.exchange(false);
+        for (auto* row : rowList) {
+            delete row;
         }
-        cv_.notify_all();
-        if (timer_thread_.joinable()) {
-            INFO_RELEASE("OmniAbstractStreamTaskNetworkInput timer join begin " << this);
-            timer_thread_.join();
-            INFO_RELEASE("OmniAbstractStreamTaskNetworkInput timer join end " << this);
-        }
+        rowList.clear();
+        rowCount = 0;
         INFO_RELEASE("OmniAbstractStreamTaskNetworkInput received numberOfRow: " << numberOfRow);
     }
 
@@ -792,14 +760,6 @@ protected:
     // Valve that controls how watermarks and watermark statuses are forwarded.
     StatusWatermarkValve<OmniPushingAsyncDataInput::OmniDataOutput> statusWatermarkValve_;
     InputChannelInfo lastChannel_;
-
-    // timerThread相关
-    std::atomic<bool> running_{false};
-    std::mutex mutex_;           // 保护缓冲区的互斥锁
-    std::condition_variable cv_; // 用于线程同步的条件变量
-    std::thread timer_thread_;   // 定时器线程
-    OmniPushingAsyncDataInput::OmniDataOutput* output_;
-    bool isStartTimer = false;
 
     int64_t checkpointInterval = -1;
 };

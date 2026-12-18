@@ -204,6 +204,10 @@ void JsonRowDataDeserializationSchema::setColValue(
             vector->SetValue(row, view);
             break;
         }
+        case DataTypeId::OMNI_DATE32:
+        case DataTypeId::OMNI_DOUBLE:
+        case DataTypeId::OMNI_DECIMAL64:
+        case DataTypeId::OMNI_DECIMAL128: setColValue(row, column, &batch, &value); break;
         default: throw std::logic_error("Unsupported JSON field type");
     }
 }

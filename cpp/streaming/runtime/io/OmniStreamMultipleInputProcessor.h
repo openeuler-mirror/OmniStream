@@ -13,6 +13,8 @@
 #ifndef OMNISTREAM_OMNISTREAMMULTIPLEINPUTPROCESSOR_H
 #define OMNISTREAM_OMNISTREAMMULTIPLEINPUTPROCESSOR_H
 
+#include <utility>
+
 #include "OmniStreamOneInputProcessor.h"
 #include "MutipleInputSelectionHandler.h"
 #include "MultipleFuturesAvailabilityHelper.h"
@@ -23,8 +25,9 @@ public:
     OmniStreamMultipleInputProcessor(
         std::vector<OmniStreamOneInputProcessor*>&& _processors,
         std::shared_ptr<MutipleInputSelectionHandler> inputSelectionHandler)
-        : processors(_processors),
-          inputSelectionHandler(inputSelectionHandler)
+        : processors(std::move(_processors)),
+          inputSelectionHandler(std::move(inputSelectionHandler)),
+          suspendNum(static_cast<int8_t>(processors.size()))
     {
         availabilityHelper = std::make_shared<MultipleFuturesAvailabilityHelper>(processors.size());
     }
@@ -42,7 +45,7 @@ private:
     std::shared_ptr<MultipleFuturesAvailabilityHelper> availabilityHelper;
     bool isPrepared = false;
     int8_t suspendNum = 2;
-    int32_t lastReadInputIndex;
+    int32_t lastReadInputIndex = 1;
     int selectFirstReadingInputIndex();
     int selectNextReadingInputIndex();
     void FullCheckAndSetAvailable();

@@ -17,7 +17,7 @@ void SerializeLongIntoRowData(vec::BaseVector* baseVector, int32_t rowIdx, Binar
     if (baseVector->IsNull(rowIdx)) {
         result->setNullAt(pos);
     } else {
-        result->setLong(pos, reinterpret_cast<vec::Vector<int64_t>*>(baseVector)->GetValue(rowIdx));
+        result->setLong(pos, vec::VectorHelper::GetValueFromVector<int64_t>(baseVector, rowIdx));
     }
 }
 void SerializeIntIntoRowData(vec::BaseVector* baseVector, int32_t rowIdx, BinaryRowData* result, int32_t pos)
@@ -25,7 +25,16 @@ void SerializeIntIntoRowData(vec::BaseVector* baseVector, int32_t rowIdx, Binary
     if (baseVector->IsNull(rowIdx)) {
         result->setNullAt(pos);
     } else {
-        result->setInt(pos, reinterpret_cast<vec::Vector<int32_t>*>(baseVector)->GetValue(rowIdx));
+        result->setInt(pos, vec::VectorHelper::GetValueFromVector<int32_t>(baseVector, rowIdx));
+    }
+}
+
+void SerializeDoubleIntoRowData(vec::BaseVector* baseVector, int32_t rowIdx, BinaryRowData* result, int32_t pos)
+{
+    if (baseVector->IsNull(rowIdx)) {
+        result->setNullAt(pos);
+    } else {
+        result->setDouble(pos, vec::VectorHelper::GetValueFromVector<double>(baseVector, rowIdx));
     }
 }
 
@@ -34,7 +43,7 @@ void SerializeBooleanIntoRowData(vec::BaseVector* baseVector, int32_t rowIdx, Bi
     if (baseVector->IsNull(rowIdx)) {
         result->setNullAt(pos);
     } else {
-        result->setBool(pos, reinterpret_cast<vec::Vector<bool>*>(baseVector)->GetValue(rowIdx));
+        result->setBool(pos, vec::VectorHelper::GetValueFromVector<bool>(baseVector, rowIdx));
     }
 }
 
@@ -52,20 +61,8 @@ void SerializeVarcharIntoRowData(vec::BaseVector* baseVector, int32_t rowIdx, Bi
 {
     if (baseVector->IsNull(rowIdx)) {
         result->setNullAt(pos);
-    } else if (baseVector->GetEncoding() == omniruntime::vec::OMNI_FLAT) {
-        auto casted =
-            reinterpret_cast<omniruntime::vec::Vector<omniruntime::vec::LargeStringContainer<std::string_view>>*>(
-                baseVector);
-        auto val = casted->GetValue(rowIdx);
-        result->setStringView(pos, val);
-    } else if (baseVector->GetEncoding() == omniruntime::vec::OMNI_DICTIONARY) {
-        auto casted = reinterpret_cast<omniruntime::vec::Vector<
-            omniruntime::vec::DictionaryContainer<std::string_view, omniruntime::vec::LargeStringContainer>>*>(
-            baseVector);
-        auto val = casted->GetValue(rowIdx);
-        result->setStringView(pos, val);
     } else {
-        throw std::runtime_error("encoding not supported");
+        result->setStringView(pos, vec::VectorHelper::GetFlatValue<OMNI_VARCHAR>(baseVector, rowIdx));
     }
 }
 
@@ -84,6 +81,24 @@ void DeserializeLongFromRowData(vec::BaseVector* baseVector, int32_t rowIdx, Bin
         baseVector->SetNull(rowIdx);
     } else {
         reinterpret_cast<vec::Vector<int64_t>*>(baseVector)->SetValue(rowIdx, *input->getLong(pos));
+    }
+}
+
+void DeserializeDoubleFromRowData(vec::BaseVector* baseVector, int32_t rowIdx, BinaryRowData* input, int32_t pos)
+{
+    if (input->isNullAt(pos)) {
+        baseVector->SetNull(rowIdx);
+    } else {
+        reinterpret_cast<vec::Vector<double>*>(baseVector)->SetValue(rowIdx, *input->getDouble(pos));
+    }
+}
+
+void DeserializeBooleanFromRowData(vec::BaseVector* baseVector, int32_t rowIdx, BinaryRowData* input, int32_t pos)
+{
+    if (input->isNullAt(pos)) {
+        baseVector->SetNull(rowIdx);
+    } else {
+        static_cast<vec::Vector<bool>*>(baseVector)->SetValue(rowIdx, *input->getBool(pos));
     }
 }
 
@@ -111,7 +126,7 @@ std::vector<VBToRowSerializer> rowSerializerCenter = {
     nullptr,                        // OMNI_NONE,
     SerializeIntIntoRowData,        // OMNI_INT
     SerializeLongIntoRowData,       // OMNI_LONG
-    nullptr,                        // OMNI_DOUBLE
+    SerializeDoubleIntoRowData,     // OMNI_DOUBLE
     SerializeBooleanIntoRowData,    // OMNI_BOOLEAN
     nullptr,                        // OMNI_SHORT
     SerializeLongIntoRowData,       // OMNI_DECIMAL64,
@@ -121,8 +136,8 @@ std::vector<VBToRowSerializer> rowSerializerCenter = {
     SerializeIntIntoRowData,        // OMNI_TIME32
     SerializeLongIntoRowData,       // OMNI_TIME64
     SerializeLongIntoRowData,       // OMNI_TIMESTAMP
-    nullptr,                        // OMNI_INTERVAL_MONTHS
-    nullptr,                        // OMNI_INTERVAL_DAY_TIME
+    SerializeIntIntoRowData,        // OMNI_INTERVAL_MONTHS
+    SerializeLongIntoRowData,       // OMNI_INTERVAL_DAY_TIME
     SerializeVarcharIntoRowData,    // OMNI_VARCHAR
     SerializeVarcharIntoRowData,    // OMNI_CHAR,
     nullptr                         // OMNI_CONTAINER,
@@ -132,8 +147,8 @@ std::vector<RowToVBDeSerializer> rowDeserializerCenter = {
     nullptr,                       // OMNI_NONE,
     DeserializeIntFromRowData,     // OMNI_INT
     DeserializeLongFromRowData,    // OMNI_LONG
-    nullptr,                       // OMNI_DOUBLE
-    nullptr,                       // OMNI_BOOLEAN
+    DeserializeDoubleFromRowData,  // OMNI_DOUBLE
+    DeserializeBooleanFromRowData, // OMNI_BOOLEAN
     nullptr,                       // OMNI_SHORT
     DeserializeLongFromRowData,    // OMNI_DECIMAL64,
     nullptr,                       // OMNI_DECIMAL128
