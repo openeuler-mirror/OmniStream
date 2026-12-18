@@ -884,7 +884,14 @@ void WindowJoinOperator<KeyType>::processElement(
 {
     LOG("process element");
     if (TimeWindowUtil::isWindowFired(windowEndTime, internalTimerService->currentWatermark(), shiftTimeZone)) {
+        const auto& counter = recordState == leftWindowState ? leftNumLateRecordsDropped : rightNumLateRecordsDropped;
+        if (counter) {
+            counter->Inc();
+        }
         return;
+    }
+    if (!RowDataUtil::isAccumulateMsg(inputRow->getRowKind())) {
+        THROW_LOGIC_EXCEPTION("Window join could not handle retraction input stream");
     }
     auto installInputKey = [&] {
         auto key = inputKey == nullptr ? keySelector->getKey(inputRow.get()) : *inputKey;

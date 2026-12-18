@@ -339,8 +339,10 @@ BinaryRowData* CsvConverter::convert(const CsvRow& csvRow)
             LOG("CsvConverter: Converting value '" << value << "' to timestamp for column " << i);
             try {
                 static int milliSec = 3;
-                rowData->setTimestamp(
-                    i, TimestampData::fromString(value), milliSec); // 并没有读取毫秒精度以上的那部分小数点后的数据
+                const auto timestamp = type == omniruntime::type::DataTypeId::OMNI_TIMESTAMP_WITH_LOCAL_TIME_ZONE
+                    ? TimestampData::fromLocalTimeString(value)
+                    : TimestampData::fromString(value);
+                rowData->setTimestamp(i, timestamp, milliSec);
             } catch (...) {
                 rowData->setNullAt(i);
             }

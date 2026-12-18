@@ -634,6 +634,24 @@ TEST(WindowJoinOperatorTest, LeftOuterJoinWindowSeparationTest)
     delete b2;
 }
 
+TEST(WindowJoinOperatorTest, RejectsRetractionsBeforeAddingToWindowState)
+{
+    auto ctx = createLeftOuterJoinTestContext(parsedJsonEqui);
+    for (auto kind : {RowKind::DELETE, RowKind::UPDATE_BEFORE}) {
+        auto* row = BinaryRowData::createBinaryRowDataWithMem(3);
+        row->setInt(0, 1);
+        row->setLong(1, 2000);
+        row->setInt(2, 42);
+        row->setRowKind(kind);
+        auto* record = new StreamRecord(row);
+        record->setValueType(RecordValueType::BINARY_ROW_DATA);
+        EXPECT_THROW(ctx.op->processBatch1(record), std::logic_error);
+    }
+    ctx.op->getInternalTimerService()->advanceWatermark(2500);
+    EXPECT_TRUE(ctx.out->getAll().empty());
+    destroyLeftOuterJoinTestContext(ctx);
+}
+
 TEST(WindowJoinOperatorTest, LeftOuterJoinLateDataTest)
 {
     auto ctx = createLeftOuterJoinTestContext(parsedJsonEqui);

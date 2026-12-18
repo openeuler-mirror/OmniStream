@@ -183,13 +183,14 @@ TEST(CsvConversionTest, CsvRowTimestampConversion)
 TEST(CsvConversionTest, CsvRowTimestampWithLocalTimeZonePreservesMilliseconds)
 {
     const auto timestampType = omniruntime::type::DataTypeId::OMNI_TIMESTAMP_WITH_LOCAL_TIME_ZONE;
-    omnistream::csv::CsvSchema schema({timestampType, timestampType});
-    omnistream::csv::CsvRow row("2025-02-07 16:33:20.111,invalid", schema);
+    omnistream::csv::CsvSchema schema({timestampType, timestampType, timestampType});
+    omnistream::csv::CsvRow row("2025-02-07 16:33:20.111Z,invalid,2025-02-07 16:33:20.111", schema);
 
     const std::unique_ptr<BinaryRowData> rowData(omnistream::csv::CsvConverter::convert(row));
     ASSERT_NE(rowData, nullptr);
     ASSERT_FALSE(rowData->isNullAt(0));
     EXPECT_EQ(rowData->getTimestamp(0).getMillisecond(), 1738946000111LL);
+    EXPECT_TRUE(rowData->isNullAt(2));
     EXPECT_TRUE(rowData->isNullAt(1));
 }
 

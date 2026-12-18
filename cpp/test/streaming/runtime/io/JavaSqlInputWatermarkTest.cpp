@@ -68,6 +68,34 @@ public:
     }
 };
 
+TEST(JavaSqlInputWatermarkTest, PreservesFloatValuesAndDecimalMetadata)
+{
+    auto source = std::make_shared<SingleChannelDummyInputGate>(0);
+    source->initializeInputFormat(omnistream::InputFormat::FLINK_ROW);
+    auto gate = std::make_shared<omnistream::CheckpointedInputGate>(
+        source, std::make_shared<NoCheckpointHandler>(), nullptr, nullptr);
+    std::vector<long> channels;
+    JavaSqlInput input(gate, channels);
+    std::unique_ptr<BinaryRowData> row(BinaryRowData::createBinaryRowDataWithMem(3));
+    row->setFloat(0, -1.25f);
+    row->setLong(1, 1234);
+    row->setNullAt(2);
+    std::unique_ptr<omnistream::VectorBatch> batch(
+        input.createOutputBatch({row.get()}, {"FLOAT", "DECIMAL(10, 2)", "DECIMAL(25, 6)"}));
+    EXPECT_DOUBLE_EQ(batch->GetValueAt<double>(0, 0), -1.25);
+    EXPECT_EQ(batch->GetValueAt<int64_t>(1, 0), 1234);
+    EXPECT_TRUE(batch->Get(2)->IsNull(0));
+    auto small = std::dynamic_pointer_cast<omniruntime::type::Decimal64DataType>(batch->Get(1)->GetDataType());
+    auto large = std::dynamic_pointer_cast<omniruntime::type::Decimal128DataType>(batch->Get(2)->GetDataType());
+    ASSERT_NE(small, nullptr);
+    ASSERT_NE(large, nullptr);
+    EXPECT_EQ(small->GetPrecision(), 10);
+    EXPECT_EQ(small->GetScale(), 2);
+    EXPECT_EQ(large->GetPrecision(), 25);
+    EXPECT_EQ(large->GetScale(), 6);
+    input.close();
+}
+
 TEST(JavaSqlInputWatermarkTest, FlushesPartialBatchBeforeWatermarkAndDoesNotDuplicateIt)
 {
     auto source = std::make_shared<SingleChannelDummyInputGate>(0);
@@ -94,9 +122,17 @@ TEST(JavaSqlInputWatermarkTest, FlushesPartialBatchBeforeWatermarkAndDoesNotDupl
     input.close();
 }
 
-TEST(JavaSqlInputWatermarkTest, WaitsForBothJavaChannelsBeforeAdvancingWatermark)
+std::shared_ptr<MultiChannelDummyInputGate> makeTwoChannelGate()
 {
     auto source = std::make_shared<MultiChannelDummyInputGate>();
+    // The shared checkpoint mock initializes both base InputChannel indices to zero.
+    source->getChannel(1)->getChannelInfo().setInputChannelIdx(1);
+    return source;
+}
+
+TEST(JavaSqlInputWatermarkTest, WaitsForBothJavaChannelsBeforeAdvancingWatermark)
+{
+    auto source = makeTwoChannelGate();
     auto handler = std::make_shared<NoCheckpointHandler>();
     source->initializeInputFormat(omnistream::InputFormat::FLINK_ROW);
     auto gate = std::make_shared<omnistream::CheckpointedInputGate>(source, handler, nullptr, nullptr);
@@ -119,7 +155,7 @@ TEST(JavaSqlInputWatermarkTest, WaitsForBothJavaChannelsBeforeAdvancingWatermark
 
 TEST(JavaSqlInputWatermarkTest, FlushesRowsBeforeCombiningChannelIdleAndActiveStatus)
 {
-    auto source = std::make_shared<MultiChannelDummyInputGate>();
+    auto source = makeTwoChannelGate();
     auto handler = std::make_shared<NoCheckpointHandler>();
     source->initializeInputFormat(omnistream::InputFormat::FLINK_ROW);
     auto gate = std::make_shared<omnistream::CheckpointedInputGate>(source, handler, nullptr, nullptr);

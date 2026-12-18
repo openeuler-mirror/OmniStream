@@ -463,6 +463,10 @@ public:
                     setDouble(outputBatch, numRows, colIndex, collectedRows);
                     break;
                 }
+                case DataTypeId::OMNI_FLOAT: {
+                    setFloat(outputBatch, numRows, colIndex, collectedRows);
+                    break;
+                }
                 case DataTypeId::OMNI_BOOLEAN: {
                     setBool(outputBatch, numRows, colIndex, rowList);
                     break;
@@ -473,11 +477,11 @@ public:
                     break;
                 }
                 case DataTypeId::OMNI_DECIMAL64: {
-                    setDecimal64(outputBatch, numRows, colIndex, collectedRows);
+                    setDecimal64(outputBatch, numRows, colIndex, collectedRows, inputTypes[colIndex]);
                     break;
                 }
                 case DataTypeId::OMNI_DECIMAL128: {
-                    setDecimal128(outputBatch, numRows, colIndex, collectedRows);
+                    setDecimal128(outputBatch, numRows, colIndex, collectedRows, inputTypes[colIndex]);
                     break;
                 }
                 default: {
@@ -531,9 +535,12 @@ public:
         omniruntime::vec::VectorBatch* outputBatch,
         int numRows,
         int colIndex,
-        std::vector<BinaryRowData*> collectedRows)
+        std::vector<BinaryRowData*> collectedRows,
+        const std::string& typeStr)
     {
         auto* vector = new omniruntime::vec::Vector<int64_t>(numRows, DataTypeId::OMNI_DECIMAL64);
+        auto [precision, scale] = LogicalType::parseDecimalPrecisionScale(typeStr);
+        vector->SetDataType(std::make_shared<omniruntime::type::Decimal64DataType>(precision, scale));
         for (int rowIndex = 0; rowIndex < numRows; ++rowIndex) {
             if (collectedRows[rowIndex]->isNullAt(colIndex)) {
                 vector->SetNull(rowIndex);
@@ -548,9 +555,12 @@ public:
         omniruntime::vec::VectorBatch* outputBatch,
         int numRows,
         int colIndex,
-        std::vector<BinaryRowData*> collectedRows)
+        std::vector<BinaryRowData*> collectedRows,
+        const std::string& typeStr)
     {
-        auto* vector = new omniruntime::vec::Vector<Decimal128>(numRows);
+        auto* vector = new omniruntime::vec::Vector<Decimal128>(numRows, DataTypeId::OMNI_DECIMAL128);
+        auto [precision, scale] = LogicalType::parseDecimalPrecisionScale(typeStr);
+        vector->SetDataType(std::make_shared<omniruntime::type::Decimal128DataType>(precision, scale));
         for (int rowIndex = 0; rowIndex < numRows; ++rowIndex) {
             if (collectedRows[rowIndex]->isNullAt(colIndex)) {
                 vector->SetNull(rowIndex);
@@ -593,6 +603,27 @@ public:
                 vector->SetNull(rowIndex);
             } else {
                 vector->SetValue(rowIndex, *collectedRows[rowIndex]->getLong(colIndex));
+            }
+        }
+        outputBatch->Append(vector);
+    }
+
+    // A FLOAT column is widened into a Vector<double> so the native pipeline keeps a
+    // single floating-point layout. The widening is exact (the 24-bit significand
+    // fits in 53 bits), and the CSV encoder narrows it back to float before
+    // formatting, so no precision is introduced or lost.
+    void setFloat(
+        omniruntime::vec::VectorBatch* outputBatch,
+        int numRows,
+        int colIndex,
+        std::vector<BinaryRowData*> collectedRows)
+    {
+        auto* vector = new omniruntime::vec::Vector<double>(numRows);
+        for (int rowIndex = 0; rowIndex < numRows; ++rowIndex) {
+            if (collectedRows[rowIndex]->isNullAt(colIndex)) {
+                vector->SetNull(rowIndex);
+            } else {
+                vector->SetValue(rowIndex, static_cast<double>(*collectedRows[rowIndex]->getFloat(colIndex)));
             }
         }
         outputBatch->Append(vector);

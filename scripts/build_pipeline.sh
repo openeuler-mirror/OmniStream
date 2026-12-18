@@ -101,43 +101,6 @@ function build_depth_boost() {
     echo "$(date) Finish building depth_boost: $depth_boost_jar"
 }
 
-function build_json() {
-   json_src_dir="$dependency_root/json"
-   cd $json_src_dir
-   mkdir -p build
-   cd build
-   cmake ..
-   make -j$num_cpus
-   sudo make install
-}
-
-function build_google_test() {
-   dep_src_dir="$dependency_root/googletest"
-   cd  $dep_src_dir
-   mkdir -p build
-   cd build
-   cmake ..
-make -j$num_cpus
-   sudo make install
-}
-
-function build_jemalloc() {
-   dep_src_dir="$dependency_root/jemalloc"
-   cd  $dep_src_dir
-   ./autogen.sh --disable-initial-exec-tls
-   make -j$num_cpus
-   sudo make install
-}
-
-function build_rdkafka() {
-   dep_src_dir="$dependency_root/rdkafka"
-   cd  $dep_src_dir
-   git apply "${cpp_root}/connector/kafka/omni_kafka_opt.patch"
-   ./configure --CFLAGS="-O3" --CXXFLAGS="-O3"
-   make -j$num_cpus
-   sudo make install
-}
-
 function build_rdkafka_gccopt() {
    sh $script_dir/build_gcc.sh rdkafka
 }
