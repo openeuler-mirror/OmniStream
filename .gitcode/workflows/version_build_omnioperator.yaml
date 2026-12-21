@@ -50,7 +50,7 @@ jobs:
       BUILD_SCENARIO: version
       module: ${{ inputs.module }}
       jdk_version: ${{ inputs.jdk_version }}
-      OmniOperator_branch: master
+      OmniOperator_branch: '2026_930_poc'
       OmniOperator_url: https://gitcode.com/openeuler/OmniOperator.git
     steps:
       - name: build

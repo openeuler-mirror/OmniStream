@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       OmniStream_branch:
-        description: '默认 master'
+        description: '默认 2026_1230_poc'
         required: false
-        default: 'master'
+        default: '2026_1230_poc'
         type: string
       componentVersion:
         required: false

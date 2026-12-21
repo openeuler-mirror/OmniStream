@@ -45,7 +45,7 @@ on:
       OmniStream_branch:
         required: true
         type: string
-        default: 'master'
+        default: '2026_1230_poc'
       build_mode:
         required: true
         type: string
@@ -81,7 +81,7 @@ jobs:
       componentVersion: ${{ inputs.componentVersion }}
       build_mode: ${{ inputs.build_mode }}
       kacc_json_branch: master
-      OmniOperator_branch: master
+      OmniOperator_branch: '2026_930_poc'
       OmniOperator_url: https://gitcode.com/openeuler/OmniOperator.git
       OmniStateStore_url: https://gitcode.com/openeuler/OmniStateStore.git
       OmniStateStore_branch: tag_BeiMing_26.2.RC1.B017
