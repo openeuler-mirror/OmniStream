@@ -76,15 +76,19 @@ TEST(JavaSqlInputWatermarkTest, PreservesFloatValuesAndDecimalMetadata)
         source, std::make_shared<NoCheckpointHandler>(), nullptr, nullptr);
     std::vector<long> channels;
     JavaSqlInput input(gate, channels);
-    std::unique_ptr<BinaryRowData> row(BinaryRowData::createBinaryRowDataWithMem(3));
+    std::unique_ptr<BinaryRowData> row(BinaryRowData::createBinaryRowDataWithMem(5));
     row->setFloat(0, -1.25f);
     row->setLong(1, 1234);
     row->setNullAt(2);
+    row->setDouble(3, -1.125);
+    row->setNullAt(4);
     std::unique_ptr<omnistream::VectorBatch> batch(
-        input.createOutputBatch({row.get()}, {"FLOAT", "DECIMAL(10, 2)", "DECIMAL(25, 6)"}));
+        input.createOutputBatch({row.get()}, {"FLOAT", "DECIMAL(10, 2)", "DECIMAL(25, 6)", "DOUBLE", "DOUBLE"}));
     EXPECT_DOUBLE_EQ(batch->GetValueAt<double>(0, 0), -1.25);
     EXPECT_EQ(batch->GetValueAt<int64_t>(1, 0), 1234);
     EXPECT_TRUE(batch->Get(2)->IsNull(0));
+    EXPECT_DOUBLE_EQ(batch->GetValueAt<double>(3, 0), -1.125);
+    EXPECT_TRUE(batch->Get(4)->IsNull(0));
     auto small = std::dynamic_pointer_cast<omniruntime::type::Decimal64DataType>(batch->Get(1)->GetDataType());
     auto large = std::dynamic_pointer_cast<omniruntime::type::Decimal128DataType>(batch->Get(2)->GetDataType());
     ASSERT_NE(small, nullptr);

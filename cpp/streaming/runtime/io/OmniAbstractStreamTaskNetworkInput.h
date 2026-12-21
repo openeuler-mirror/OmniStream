@@ -602,7 +602,7 @@ public:
             if (collectedRows[rowIndex]->isNullAt(colIndex)) {
                 vector->SetNull(rowIndex);
             } else {
-                vector->SetValue(rowIndex, *collectedRows[rowIndex]->getLong(colIndex));
+                vector->SetValue(rowIndex, *collectedRows[rowIndex]->getDouble(colIndex));
             }
         }
         outputBatch->Append(vector);
