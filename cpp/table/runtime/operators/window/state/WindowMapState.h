@@ -40,10 +40,8 @@ public:
     {
     }
 
-    ~WindowMapState() override
-    {
-        delete mapState_;
-    }
+    // The keyed backend owns the state; this object only selects its namespace.
+    ~WindowMapState() override = default;
 
     void clear(W window) override
     {
