@@ -11,6 +11,7 @@
  */
 
 #include "VectorBatchSerializationUtils.h"
+#include "OmniOperatorJIT/core/src/vector/map_vector.h"
 
 omnistream::SerializedBatchInfo omnistream::VectorBatchSerializationUtils::serializeVectorBatch(
     VectorBatch* vectorBatch, int32_t batchSize, uint8_t*& buffer)
@@ -116,10 +117,11 @@ int32_t omnistream::VectorBatchSerializationUtils::calculateVectorSerializableSi
         INFO_RELEASE("calculateVectorSerializableSize baseVector is nullptr.");
         throw std::runtime_error("calculateVectorSerializableSize baseVector is nullptr.");
     }
-    int32_t size = baseVector->GetSize();
+    // A constant stores one value and one validity bit. Its logical size may be unset.
+    Encoding encoding = baseVector->GetEncoding();
+    int32_t size = encoding == OMNI_ENCODING_CONST ? 1 : baseVector->GetSize();
     DataTypeId dataType = baseVector->GetTypeId();
 
-    Encoding encoding = baseVector->GetEncoding();
     // vectorSize--encoding--dataType
     int32_t vectorHeaderSize = sizeof(int32_t) + sizeof(int8_t) + sizeof(int8_t);
 
@@ -136,8 +138,33 @@ int32_t omnistream::VectorBatchSerializationUtils::calculateVectorSerializableSi
     } else if (encoding == OMNI_DICTIONARY) {
         // todo should only exist for string data type
         dataSize = calculateStringDictionarySerializableSize(baseVector);
+    } else if (encoding == OMNI_ENCODING_MAP) {
+        auto* mapVector = static_cast<MapVector*>(baseVector);
+        dataSize = (size + 1) * sizeof(int64_t);
+        if (auto keys = mapVector->GetKeyVector()) {
+            dataSize += calculateVectorSerializableSize(keys.get());
+        }
+        if (auto values = mapVector->GetValueVector()) {
+            dataSize += calculateVectorSerializableSize(values.get());
+        }
+    } else if (encoding == OMNI_ENCODING_CONST) {
+        if (baseVector->IsNull(0)) {
+            return totalSize;
+        }
+        if (dataType == OMNI_CHAR || dataType == OMNI_VARCHAR || dataType == OMNI_VARBINARY) {
+            auto* value = dynamic_cast<ConstVector<std::string_view>*>(baseVector);
+            if (value == nullptr) {
+                throw std::runtime_error("Expected a string constant vector");
+            }
+            dataSize = sizeof(int32_t) + value->GetConstValue().size();
+        } else if (dataType == OMNI_BYTE) {
+            dataSize = sizeof(int8_t);
+        } else if (dataType == OMNI_TIME32) {
+            dataSize = sizeof(int32_t);
+        } else {
+            dataSize = calculatePrimitiveDataSize(baseVector);
+        }
     } else {
-        // todo
         throw std::runtime_error("Encoding not supported");
     }
 
@@ -155,14 +182,7 @@ int32_t omnistream::VectorBatchSerializationUtils::calculateVectorBatchPayloadSi
     int32_t totalSize = timestampsSize + rowKindsSize;
 
     for (int32_t i = 0; i < vectorCount; i++) {
-        BaseVector* columnVector = vectorBatch->Get(i);
-        // Local operators can append constants and maps that need no network encoding.
-        if (columnVector != nullptr &&
-            (columnVector->GetEncoding() == OMNI_ENCODING_CONST || columnVector->GetTypeId() == OMNI_MAP)) {
-            totalSize += columnVector->inMemoryBytes();
-            continue;
-        }
-        totalSize += calculateVectorSerializableSize(columnVector);
+        totalSize += calculateVectorSerializableSize(vectorBatch->Get(i));
     }
     return totalSize;
 }
@@ -170,7 +190,7 @@ int32_t omnistream::VectorBatchSerializationUtils::calculateVectorBatchPayloadSi
 int32_t omnistream::VectorBatchSerializationUtils::calculatePrimitiveDataSize(BaseVector* baseVector)
 {
     DataTypeId dataType = baseVector->GetTypeId();
-    int32_t size = baseVector->GetSize();
+    int32_t size = baseVector->GetEncoding() == OMNI_ENCODING_CONST ? 1 : baseVector->GetSize();
 
     switch (dataType) {
         case OMNI_LONG:
