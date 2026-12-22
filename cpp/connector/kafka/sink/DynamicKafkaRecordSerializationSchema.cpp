@@ -17,9 +17,9 @@
 #include "OmniOperatorJIT/core/src/type/TimestampConversion.h"
 #include <algorithm>
 #include <cmath>
+#include <regex>
 
 using namespace omniruntime::type;
-#include <regex>
 
 namespace {
 bool IsDecimalType(const std::string& inputType)
