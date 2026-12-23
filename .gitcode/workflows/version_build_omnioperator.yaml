@@ -12,10 +12,19 @@ on:
       jdk_version:
         required: true
         type: string
-      Product_Version:
+      OmniOperator_url:
         required: true
         type: string
-        default: ''
+      OmniOperator_branch:
+        required: true
+        type: string
+    secrets:
+      BOOSTKIT_OBS_OIDC_TRUST_Nightly:
+        description: '华为云 OBS OIDC 身份提供商名称（Nightly）'
+        required: true
+      BOOSTKIT_OBS_IAM_ACCOUNT_Nightly:
+        description: '华为云 OBS IAM 账号 ID（Nightly）'
+        required: true
   workflow_dispatch:
     inputs:
       docker_img:
@@ -30,11 +39,14 @@ on:
         required: true
         default: '17'
         type: string
-      Product_Version:
+      OmniOperator_url:
         required: true
         type: string
-        default: '26.3.RC1'
-
+        default: 'https://gitcode.com/openeuler/OmniOperator.git'
+      OmniOperator_branch:
+        required: true
+        type: string
+        default: '2026_930_poc'
 permissions:
   repository: read
   id-token: write
@@ -43,27 +55,32 @@ jobs:
   JOB_Compile:
     name: OmniOperator Build
     select: selected_by_default
-    runs-on: [self-hosted, openeuler, arm, flavor=2xlarge]
+    runs-on: [self-hosted, os=euler, arch=arm64, type=version, flavor=2xlarge]
     container:
       image: ${{ inputs.docker_img }}
     env:
       BUILD_SCENARIO: version
       module: ${{ inputs.module }}
       jdk_version: ${{ inputs.jdk_version }}
-      OmniOperator_branch: master
-      OmniOperator_url: https://gitcode.com/openeuler/OmniOperator.git
+      OmniOperator_branch: ${{ inputs.OmniOperator_branch }}
+      OmniOperator_url: ${{ inputs.OmniOperator_url }}
     steps:
       - name: build
         run: |-
           git clone -b ${OmniOperator_branch} ${OmniOperator_url} OmniOperatorJIT
           bash OmniOperatorJIT/.gitcode/scripts/OmniOperator_build.sh package
+      - name: upload OmniOperator artifact to workspace
+        uses: upload-artifact
+        with:
+          name: buildcache/OmniOperator/${{ inputs.OmniOperator_branch }}/${{ inputs.module }}/latest
+          path: output/${{ inputs.module }}/
       - name: oidc-auth
         uses: huaweicloud-oidc-auth
         with:
-          audience: ${{ vars.BOOSTKIT_OBS_OIDC_TRUST }}
+          audience: ${{ secrets.BOOSTKIT_OBS_OIDC_TRUST_Nightly }}
           region: cn-north-4
-          agency_urn: iam::${{ vars.BOOSTKIT_OBS_IAM_ACCOUNT }}:agency:${{ vars.BOOSTKIT_OBS_OIDC_TRUST }}
-          provider_urn: iam::${{ vars.BOOSTKIT_OBS_IAM_ACCOUNT }}:oidcProvider:${{ vars.BOOSTKIT_OBS_OIDC_TRUST }}
+          agency_urn: iam::${{ secrets.BOOSTKIT_OBS_IAM_ACCOUNT_Nightly }}:agency:${{ secrets.BOOSTKIT_OBS_OIDC_TRUST_Nightly }}
+          provider_urn: iam::${{ secrets.BOOSTKIT_OBS_IAM_ACCOUNT_Nightly }}:oidcProvider:${{ secrets.BOOSTKIT_OBS_OIDC_TRUST_Nightly }}
       - name: upload OmniOperator artifact
         id: upload_obs
         uses: obs-upload
@@ -71,4 +88,4 @@ jobs:
           endpoint: obs.cn-north-4.myhuaweicloud.com
           bucket: boostkit-bigdata-public
           artifact-path: output/${{ inputs.module }}/*.zip*
-          object-prefix: buildcache/OmniOperator/${{ env.OmniOperator_branch }}/${{ inputs.module }}/latest/
+          object-prefix: buildcache/OmniOperator/${{ inputs.OmniOperator_branch }}/${{ inputs.module }}/latest/

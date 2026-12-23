@@ -12,10 +12,13 @@ on:
       jdk_version:
         required: true
         type: string
+      OmniStream_url:
+        required: true
+        type: string
       OmniStream_branch:
         required: true
         type: string
-      build_mode:
+      compile_option:
         required: false
         type: string
         default: 'package'
@@ -25,9 +28,37 @@ on:
       artifact_type:
         required: true
         type: string
+      kacc_json_branch:
+        required: false
+        type: string
+      OmniOperator_branch:
+        required: false
+        type: string
+      OmniOperator_url:
+        required: false
+        type: string
+      OmniAdaptor_branch:
+        required: false
+        type: string
+      OmniAdaptor_url:
+        required: false
+        type: string
+      OmniStateStore_branch:
+        required: false
+        type: string
+      OmniStateStore_url:
+        required: false
+        type: string
       Product_Version:
         required: true
         type: string
+    secrets:
+      BOOSTKIT_OBS_OIDC_TRUST_Nightly:
+        description: '华为云 OBS OIDC 身份提供商名称（Nightly）'
+        required: true
+      BOOSTKIT_OBS_IAM_ACCOUNT_Nightly:
+        description: '华为云 OBS IAM 账号 ID（Nightly）'
+        required: true
   workflow_dispatch:
     inputs:
       docker_img:
@@ -42,11 +73,7 @@ on:
         required: true
         type: string
         default: '17'
-      OmniStream_branch:
-        required: true
-        type: string
-        default: 'master'
-      build_mode:
+      compile_option:
         required: true
         type: string
         default: 'package'
@@ -58,10 +85,46 @@ on:
         required: true
         type: string
         default: 'artifact'
+      kacc_json_branch:
+        required: false
+        default: 'master'
+        type: string
+      OmniOperator_branch:
+        required: false
+        default: '2026_930_poc'
+        type: string
+      OmniOperator_url:
+        required: false
+        default: 'https://gitcode.com/openeuler/OmniOperator.git'
+        type: string
+      OmniAdaptor_branch:
+        required: false
+        default: '2026_1230_poc'
+        type: string
+      OmniAdaptor_url:
+        required: false
+        default: 'https://gitcode.com/openeuler/OmniAdaptor.git'
+        type: string
+      OmniStateStore_branch:
+        required: false
+        default: 'tag_BeiMing_26.2.RC1.B017'
+        type: string
+      OmniStateStore_url:
+        required: false
+        default: 'https://gitcode.com/openeuler/OmniStateStore.git'
+        type: string
+      OmniStream_url:
+        required: true
+        type: string
+        default: 'https://gitcode.com/openeuler/OmniStream.git'
+      OmniStream_branch:
+        required: true
+        type: string
+        default: '2026_1230_poc'
       Product_Version:
         required: true
         type: string
-        default: '26.3.RC1'
+        default: '26.3.0'
 permissions:
   repository: read
   id-token: write
@@ -70,37 +133,42 @@ jobs:
   JOB_Compile:
     name: OmniStream Build
     select: selected_by_default
-    runs-on: [self-hosted, openeuler, arm, cpu=2xlarge]
+    runs-on: [self-hosted, os=euler, arch=arm64, type=version, flavor=2xlarge]
     container:
       image: ${{ inputs.docker_img }}
     env:
       BUILD_SCENARIO: version
       module: ${{ inputs.module }}
       jdk_version: ${{ inputs.jdk_version }}
+      OmniStream_url: ${{ inputs.OmniStream_url }}
       OmniStream_branch: ${{ inputs.OmniStream_branch }}
+      Product_Version: ${{ inputs.Product_Version }}
       componentVersion: ${{ inputs.componentVersion }}
-      build_mode: ${{ inputs.build_mode }}
-      kacc_json_branch: master
-      OmniOperator_branch: master
-      OmniOperator_url: https://gitcode.com/openeuler/OmniOperator.git
-      OmniStateStore_url: https://gitcode.com/openeuler/OmniStateStore.git
-      OmniStateStore_branch: tag_BeiMing_26.2.RC1.B017
+      compile_option: ${{ inputs.compile_option }}
+      kacc_json_branch: ${{ inputs.kacc_json_branch }}
+      OmniOperator_branch: ${{ inputs.OmniOperator_branch }}
+      OmniOperatorJIT_url: ${{ inputs.OmniOperator_url }}
+      OmniAdaptor_branch: ${{ inputs.OmniAdaptor_branch }}
+      OmniAdaptor_url: ${{ inputs.OmniAdaptor_url }}
+      OmniStateStore_url: ${{ inputs.OmniStateStore_url }}
+      OmniStateStore_branch: ${{ inputs.OmniStateStore_branch }}
     steps:
-      - name: checkout_build_scripts
-        uses: checkout
-        with:
-          ref: ${{ inputs.OmniStream_branch }}
-          path: OmniStream       # 脚本以 ${WORKSPACE}/OmniStream 引用源码，目录名需固定
       - name: build
         run: |-
-          bash OmniStream/.gitcode/scripts/OmniStream_build.sh ${{ inputs.build_mode }}
+          git clone -b ${OmniStream_branch} ${OmniStream_url} OmniStream
+          bash OmniStream/.gitcode/scripts/OmniStream_build.sh ${{ inputs.compile_option }}
+      - name: upload OmniStream artifact to workspace
+        uses: upload-artifact
+        with:
+          name: ${{ inputs.artifact_type }}/OmniStream/${{ inputs.OmniStream_branch }}/${{ inputs.componentVersion }}/release
+          path: output/
       - name: oidc-auth
         uses: huaweicloud-oidc-auth
         with:
-          audience: ${{ vars.BOOSTKIT_OBS_OIDC_TRUST }}
+          audience: ${{ secrets.BOOSTKIT_OBS_OIDC_TRUST_Nightly }}
           region: cn-north-4
-          agency_urn: iam::${{ vars.BOOSTKIT_OBS_IAM_ACCOUNT }}:agency:${{ vars.BOOSTKIT_OBS_OIDC_TRUST }}
-          provider_urn: iam::${{ vars.BOOSTKIT_OBS_IAM_ACCOUNT }}:oidcProvider:${{ vars.BOOSTKIT_OBS_OIDC_TRUST }}
+          agency_urn: iam::${{ secrets.BOOSTKIT_OBS_IAM_ACCOUNT_Nightly }}:agency:${{ secrets.BOOSTKIT_OBS_OIDC_TRUST_Nightly }}
+          provider_urn: iam::${{ secrets.BOOSTKIT_OBS_IAM_ACCOUNT_Nightly }}:oidcProvider:${{ secrets.BOOSTKIT_OBS_OIDC_TRUST_Nightly }}
       - name: upload OmniStream artifact
         id: upload_obs
         uses: obs-upload
