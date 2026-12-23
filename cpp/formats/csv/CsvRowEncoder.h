@@ -19,11 +19,13 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "table/data/vectorbatch/VectorBatch.h"
 #include "OmniOperatorJIT/core/src/type/decimal128.h"
 #include "formats/csv/CsvEncoding.h"
 #include "formats/csv/CsvSinkSpec.h"
+#include "formats/csv/JavaFloatingFormat.h"
 
 namespace omnistream {
 namespace csv {
@@ -76,6 +78,7 @@ public:
     }
 
 private:
+    static constexpr int64_t MILLIS_PER_DAY = 86400000;
     CsvSinkSpec spec_;
 
     static std::string readStringView(omniruntime::vec::BaseVector* vec, int32_t row)
@@ -144,6 +147,37 @@ private:
                 appendQuotedField(out, readStringView(vec, row), spec_.options);
                 return;
             }
+            case CsvLogicalType::BINARY: {
+                if (phys != DataTypeId::OMNI_VARBINARY && phys != DataTypeId::OMNI_VARCHAR) {
+                    THROW_RUNTIME_ERROR("CsvRowEncoder BINARY expects a byte vector, got " << static_cast<int>(phys));
+                }
+                const auto bytes = readStringView(vec, row);
+                appendQuotedField(out, Base64_encode(std::vector<uint8_t>(bytes.begin(), bytes.end())), spec_.options);
+                return;
+            }
+            case CsvLogicalType::DATE: {
+                if (phys != DataTypeId::OMNI_DATE32 && phys != DataTypeId::OMNI_INT) {
+                    THROW_RUNTIME_ERROR("CsvRowEncoder DATE expects OMNI_DATE32/INT, got " << static_cast<int>(phys));
+                }
+                const auto days = reinterpret_cast<omniruntime::vec::Vector<int32_t>*>(vec)->GetValue(row);
+                auto value = formatTimestamp(static_cast<int64_t>(days) * MILLIS_PER_DAY, 0);
+                value.resize(value.find(' '));
+                appendQuotedField(out, value, spec_.options);
+                return;
+            }
+            case CsvLogicalType::TIME: {
+                if (phys != DataTypeId::OMNI_LONG && phys != DataTypeId::OMNI_TIME_WITHOUT_TIME_ZONE) {
+                    THROW_RUNTIME_ERROR("CsvRowEncoder TIME expects a millisecond vector, got " << static_cast<int>(phys));
+                }
+                const auto millis = reinterpret_cast<omniruntime::vec::Vector<int64_t>*>(vec)->GetValue(row);
+                if (millis < 0 || millis >= MILLIS_PER_DAY) {
+                    THROW_RUNTIME_ERROR("CsvRowEncoder TIME millis out of range: " << millis);
+                }
+                // Flink's ISO_LOCAL_TIME formatter retains any milliseconds present in the row.
+                const auto value = formatTimestamp(millis, 3);
+                appendQuotedField(out, value.substr(value.find(' ') + 1), spec_.options);
+                return;
+            }
             case CsvLogicalType::TIMESTAMP: {
                 // A TIMESTAMP column may reach the sink either as epoch millis in an OMNI_LONG
                 // vector (calc/source chains) or as a timestamp vector produced by the native
@@ -184,6 +218,32 @@ private:
                     THROW_RUNTIME_ERROR(
                         "CsvRowEncoder DECIMAL expects OMNI_DECIMAL64/128, got " << static_cast<int>(phys));
                 }
+                return;
+            }
+            case CsvLogicalType::DOUBLE: {
+                if (phys != DataTypeId::OMNI_DOUBLE) {
+                    THROW_RUNTIME_ERROR("CsvRowEncoder DOUBLE expects OMNI_DOUBLE, got " << static_cast<int>(phys));
+                }
+                double v = reinterpret_cast<omniruntime::vec::Vector<double>*>(vec)->GetValue(row);
+                appendRawField(out, JavaFloatingFormat::formatDouble(v));
+                return;
+            }
+            case CsvLogicalType::FLOAT: {
+                // A FLOAT column normally reaches the sink widened into a Vector<double>
+                // (exact: 24 significant bits fit in 53), but an OMNI_FLOAT vector is also
+                // accepted when the producer keeps the narrow type. Both cases must print
+                // the value with 24-bit precision, never with the widened 53-bit one.
+                if (phys == DataTypeId::OMNI_FLOAT) {
+                    float v = reinterpret_cast<omniruntime::vec::Vector<float>*>(vec)->GetValue(row);
+                    appendRawField(out, JavaFloatingFormat::formatFloat(v));
+                    return;
+                }
+                if (phys != DataTypeId::OMNI_DOUBLE) {
+                    THROW_RUNTIME_ERROR(
+                        "CsvRowEncoder FLOAT expects OMNI_DOUBLE/OMNI_FLOAT, got " << static_cast<int>(phys));
+                }
+                double widened = reinterpret_cast<omniruntime::vec::Vector<double>*>(vec)->GetValue(row);
+                appendRawField(out, JavaFloatingFormat::formatFloat(static_cast<float>(widened)));
                 return;
             }
             default: THROW_RUNTIME_ERROR("CsvRowEncoder: logical type not supported at encode time");

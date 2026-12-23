@@ -17,11 +17,13 @@
 #include <cstdint>
 #include <memory>
 #include <stdexcept>
+#include <vector>
 #include "../RowData.h"
 #include "../TimestampData.h"
 #include "BinarySection.h"
 #include "TypedSetters.h"
 #include "BinarySegmentUtils.h"
+#include <memory>
 
 class BinaryRawValueData {
 public:
@@ -73,12 +75,20 @@ public:
     void setLong(int pos, long value) override;
     void setLong(int pos, long* value);
 
+    omniruntime::type::Decimal128* getDecimal128(int pos) override;
+
     bool* getBool(int pos) override;
     void setBool(int pos, bool value) override;
     void setBool(int pos, bool* value);
 
     int* getInt(int pos) override;
     void setInt(int pos, int value) override;
+
+    double* getDouble(int pos) override;
+    void setDouble(int pos, double value) override;
+
+    float* getFloat(int pos) override;
+    void setFloat(int pos, float value) override;
 
     TimestampData getTimestamp(int pos) override;
     TimestampData getTimestampPrecise(int pos) override;

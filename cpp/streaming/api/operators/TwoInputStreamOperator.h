@@ -15,6 +15,7 @@
 
 #include "StreamOperator.h"
 #include "streaming/runtime/streamrecord/StreamRecord.h"
+#include "runtime/watermark/WatermarkStatus.h"
 #include "core/include/common.h"
 #include "runtime/watermark/WatermarkStatus.h"
 

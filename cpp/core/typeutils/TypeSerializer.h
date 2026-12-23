@@ -39,12 +39,15 @@ enum class BackendDataType {
     OBJECT_BK,
     LONG_BK,
     ROW_LIST_BK,
+    SORTED_MAP_BK,
+    ROW_INT_PAIR_BK,  // RowDataIntPair* (row + inner rank) for UpdatableTopNFunction's value
     INVALID_BK,
     POJO_BK,
     SET_LONG,
     BYTE_ARRAY_BK,
     VECTOR_BATCH_BK,
-    EXTERNAL_BIGINT_BK
+    EXTERNAL_BIGINT_BK,
+    INTERVAL_JOIN_CACHE_BK
 };
 
 inline std::ostream& operator<<(std::ostream& os, const BackendDataType& type)
@@ -65,12 +68,15 @@ inline std::ostream& operator<<(std::ostream& os, const BackendDataType& type)
         case BackendDataType::OBJECT_BK: return os << "OBJECT_BK";
         case BackendDataType::LONG_BK: return os << "LONG_BK";
         case BackendDataType::ROW_LIST_BK: return os << "ROW_LIST_BK";
+        case BackendDataType::SORTED_MAP_BK: return os << "SORTED_MAP_BK";
+        case BackendDataType::ROW_INT_PAIR_BK: return os << "ROW_INT_PAIR_BK";
         case BackendDataType::INVALID_BK: return os << "INVALID_BK";
         case BackendDataType::POJO_BK: return os << "POJO_BK";
         case BackendDataType::SET_LONG: return os << "SET_LONG";
         case BackendDataType::BYTE_ARRAY_BK: return os << "BYTE_ARRAY_BK";
         case BackendDataType::VECTOR_BATCH_BK: return os << "VECTOR_BATCH_BK";
         case BackendDataType::EXTERNAL_BIGINT_BK: return os << "EXTERNAL_BIGINT_BK";
+        case BackendDataType::INTERVAL_JOIN_CACHE_BK: return os << "INTERVAL_JOIN_CACHE_BK";
         default: return os << "UNKNOWN_BK";
     }
 }

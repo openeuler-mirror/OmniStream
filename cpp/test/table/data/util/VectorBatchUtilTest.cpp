@@ -49,6 +49,34 @@ TEST(VectorBatchUtilTest, CopyFlatVectorFromVectorBatch)
     delete input;
 }
 
+TEST(VectorBatchUtilTest, CopyVarbinaryByRowIdsPreservesTypeAndBytes)
+{
+    constexpr auto binary = omniruntime::type::OMNI_VARBINARY;
+    using BinaryVector = omniruntime::vec::Vector<omniruntime::vec::LargeStringContainer<std::string_view>>;
+    std::unique_ptr<omnistream::VectorBatch> batch(omnistream::VectorBatch::CreateVectorBatch(3, {binary}));
+    auto* input = static_cast<BinaryVector*>(batch->Get(0));
+    const std::string_view bytes("\0\xff", 2);
+    input->SetValue(0, bytes);
+    input->SetNull(1);
+    input->SetValue(2, "");
+
+    std::vector<int32_t> positions = {2, 0, 1, 0};
+    std::unique_ptr<omniruntime::vec::BaseVector> copy(VectorBatchUtil::copyVectorByRowIds(batch.get(), 0, positions));
+    ASSERT_EQ(copy->GetTypeId(), binary);
+    ASSERT_EQ(copy->GetSize(), 4);
+    auto* result = static_cast<BinaryVector*>(copy.get());
+    EXPECT_FALSE(result->IsNull(0));
+    EXPECT_EQ(result->GetValue(0), "");
+    EXPECT_EQ(result->GetValue(1), bytes);
+    EXPECT_TRUE(result->IsNull(2));
+    EXPECT_EQ(result->GetValue(3), bytes);
+
+    positions.clear();
+    copy.reset(VectorBatchUtil::copyVectorByRowIds(batch.get(), 0, positions));
+    EXPECT_EQ(copy->GetTypeId(), binary);
+    EXPECT_EQ(copy->GetSize(), 0);
+}
+
 TEST(VectorBatchUtilTest, CopyDictionaryStringVectorAndFlatten)
 {
     using omniruntime::mem::AlignedBuffer;
@@ -80,7 +108,7 @@ TEST(VectorBatchUtilTest, CopyDictionaryStringVectorAndFlatten)
         dictionaryValues->GetSize(),
         dictionaryValues->GetOffset());
     auto* input = new Vector<DictionaryContainer<std::string_view>>(
-        rowCount, dictionary, new NullsBuffer(rowCount, nullsBuffer), false, omniruntime::type::OMNI_CHAR);
+        rowCount, dictionary, new NullsBuffer(rowCount, nullsBuffer), false, omniruntime::type::OMNI_VARCHAR);
     input->SetNull(2);
     omnistream::VectorBatch vectorBatch(rowCount);
     vectorBatch.Append(input);
@@ -92,7 +120,7 @@ TEST(VectorBatchUtilTest, CopyDictionaryStringVectorAndFlatten)
     ASSERT_NE(result, nullptr);
     EXPECT_EQ(result->GetSize(), static_cast<int32_t>(positions.size()));
     EXPECT_EQ(result->GetEncoding(), omniruntime::vec::OMNI_FLAT);
-    EXPECT_EQ(result->GetTypeId(), omniruntime::type::OMNI_CHAR);
+    EXPECT_EQ(result->GetTypeId(), omniruntime::type::OMNI_VARCHAR);
     EXPECT_EQ(result->GetValue(0), "one");
     EXPECT_TRUE(result->IsNull(1));
     EXPECT_EQ(result->GetValue(2), "two");

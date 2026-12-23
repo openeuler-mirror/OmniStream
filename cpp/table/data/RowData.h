@@ -52,9 +52,24 @@ public:
 
     virtual long* getLong(int pos) = 0;
 
+    virtual omniruntime::type::Decimal128* getDecimal128(int pos)
+    {
+        NOT_IMPL_EXCEPTION;
+    };
+
     virtual bool* getBool(int pos) = 0;
 
     virtual int* getInt(int pos) = 0;
+
+    virtual double* getDouble(int pos)
+    {
+        NOT_IMPL_EXCEPTION;
+    };
+
+    virtual float* getFloat(int pos)
+    {
+        NOT_IMPL_EXCEPTION;
+    };
 
     virtual BinaryStringData* getString(int pos);
 
@@ -75,6 +90,16 @@ public:
     };
 
     virtual void setInt(int pos, int value)
+    {
+        NOT_IMPL_EXCEPTION;
+    };
+
+    virtual void setDouble(int pos, double value)
+    {
+        NOT_IMPL_EXCEPTION;
+    };
+
+    virtual void setFloat(int pos, float value)
     {
         NOT_IMPL_EXCEPTION;
     };

@@ -393,6 +393,22 @@ void HeapRestoreKVState<K>::writeMapEntry(const std::vector<int8_t>& keyBytes, B
         } else {
             (*kvMap)[uk] = uv;
         }
+    } else if (mapKeyId == BackendDataType::BIGINT_BK && mapValId == BackendDataType::ROW_BK) {
+        using UK = int64_t;
+        using UV = RowData*;
+        auto* table = reinterpret_cast<CopyOnWriteStateTable<K, VoidNamespace, emhash7::HashMap<UK, UV>*>*>(
+            stateInfo_.mainTablePtr);
+        std::unique_ptr<UK> ukPtr(static_cast<UK*>(mapKeySer->deserialize(keyInput)));
+        const UK uk = *ukPtr;
+        UV uv = isMapValNull ? nullptr : static_cast<RowData*>(mapValSer->deserialize(valInput))->copy();
+        auto* kvMap = table->get(*static_cast<K*>(rawKey), keyGroupId_, *static_cast<VoidNamespace*>(rawNs));
+        if (kvMap == nullptr) {
+            kvMap = new emhash7::HashMap<UK, UV>();
+            (*kvMap)[uk] = uv;
+            table->put(*static_cast<K*>(rawKey), keyGroupId_, *static_cast<VoidNamespace*>(rawNs), kvMap);
+        } else {
+            (*kvMap)[uk] = uv;
+        }
     } else if (
         (mapKeyId == BackendDataType::BIGINT_BK && mapValId == BackendDataType::BIGINT_BK) ||
         (mapKeyId == BackendDataType::EXTERNAL_BIGINT_BK && mapValId == BackendDataType::EXTERNAL_BIGINT_BK)) {
@@ -429,6 +445,31 @@ void HeapRestoreKVState<K>::writeMapEntry(const std::vector<int8_t>& keyBytes, B
         auto* rawUk = static_cast<std::string*>(mapKeySer->deserialize(keyInput));
         UK uk = *rawUk;
         delete rawUk;
+        if (isMapValNull) {
+            ERROR_RELEASE(
+                "HeapRestoreKVState: unexpected null MAP value for non-pointer type '" << stateInfo_.stateName << "'");
+            throw std::runtime_error(
+                "HeapRestoreKVState: unexpected null MAP value for non-pointer type '" + stateInfo_.stateName + "'");
+        }
+        std::unique_ptr<UV> uvPtr(static_cast<UV*>(mapValSer->deserialize(valInput)));
+        UV uv = *uvPtr;
+
+        auto* kvMap = table->get(*static_cast<K*>(rawKey), keyGroupId_, *static_cast<VoidNamespace*>(rawNs));
+        if (kvMap == nullptr) {
+            kvMap = new emhash7::HashMap<UK, UV>();
+            (*kvMap)[std::move(uk)] = uv;
+            table->put(*static_cast<K*>(rawKey), keyGroupId_, *static_cast<VoidNamespace*>(rawNs), kvMap);
+        } else {
+            (*kvMap)[std::move(uk)] = uv;
+        }
+    } else if (mapKeyId == BackendDataType::VARCHAR_BK && mapValId == BackendDataType::EXTERNAL_BIGINT_BK) {
+        using UK = std::u32string;
+        using UV = int64_t;
+        auto* table = reinterpret_cast<CopyOnWriteStateTable<K, VoidNamespace, emhash7::HashMap<UK, UV>*>*>(
+            stateInfo_.mainTablePtr);
+
+        std::unique_ptr<UK> ukPtr(static_cast<UK*>(mapKeySer->deserialize(keyInput)));
+        UK uk = std::move(*ukPtr);
         if (isMapValNull) {
             ERROR_RELEASE(
                 "HeapRestoreKVState: unexpected null MAP value for non-pointer type '" << stateInfo_.stateName << "'");
@@ -592,6 +633,17 @@ void HeapRestoreKVState<K>::writeMapEntry(const std::vector<int8_t>& keyBytes, B
         } else {
             (*kvMap)[uk] = uv;
         }
+    } else if (mapKeyId == BackendDataType::BIGINT_BK && mapValId == BackendDataType::ROW_LIST_BK) {
+        using Map = emhash7::HashMap<int64_t, std::vector<RowData*>*>;
+        auto* table = reinterpret_cast<CopyOnWriteStateTable<K, VoidNamespace, Map*>*>(stateInfo_.mainTablePtr);
+        std::unique_ptr<int64_t> key(static_cast<int64_t*>(mapKeySer->deserialize(keyInput)));
+        auto* rows = isMapValNull ? nullptr : static_cast<std::vector<RowData*>*>(mapValSer->deserialize(valInput));
+        auto* map = table->get(*static_cast<K*>(rawKey), keyGroupId_, *static_cast<VoidNamespace*>(rawNs));
+        if (map == nullptr) {
+            map = new Map();
+            table->put(*static_cast<K*>(rawKey), keyGroupId_, *static_cast<VoidNamespace*>(rawNs), map);
+        }
+        (*map)[*key] = rows;
     } else if (mapKeyId == BackendDataType::ROW_BK && mapValId == BackendDataType::ROW_LIST_BK) {
         using UK = RowData*;
         using UV = std::vector<RowData*>*;
@@ -626,6 +678,30 @@ void HeapRestoreKVState<K>::writeMapEntry(const std::vector<int8_t>& keyBytes, B
             } else {
                 (*kvMap)[uk] = vec;
             }
+        }
+    } else if (mapKeyId == BackendDataType::ROW_BK && mapValId == BackendDataType::ROW_INT_PAIR_BK) {
+        // UpdatableTopNFunction "data-state-with-update":
+        // MapState<rowKey RowData*, Tuple2-equivalent RowDataIntPair*>.
+        using UK = RowData*;
+        using UV = RowDataIntPair*;
+        auto* table = reinterpret_cast<CopyOnWriteStateTable<K, VoidNamespace, emhash7::HashMap<UK, UV>*>*>(
+            stateInfo_.mainTablePtr);
+
+        auto* rawUk = static_cast<RowData*>(mapKeySer->deserialize(keyInput));
+        UK uk = static_cast<RowData*>(rawUk)->copy();
+
+        UV uv = nullptr;
+        if (!isMapValNull) {
+            uv = static_cast<UV>(mapValSer->deserialize(valInput));
+        }
+
+        auto* kvMap = table->get(*static_cast<K*>(rawKey), keyGroupId_, *static_cast<VoidNamespace*>(rawNs));
+        if (kvMap == nullptr) {
+            kvMap = new emhash7::HashMap<UK, UV>();
+            (*kvMap)[uk] = uv;
+            table->put(*static_cast<K*>(rawKey), keyGroupId_, *static_cast<VoidNamespace*>(rawNs), kvMap);
+        } else {
+            (*kvMap)[uk] = uv;
         }
     } else {
         INFO_RELEASE(
@@ -678,6 +754,26 @@ void HeapRestoreKVState<K>::writeListEntry(const std::vector<int8_t>& keyBytes, 
         auto* table =
             reinterpret_cast<CopyOnWriteStateTable<K, VoidNamespace, std::vector<int64_t>*>*>(stateInfo_.mainTablePtr);
         table->put(*static_cast<K*>(rawKey), keyGroupId_, *static_cast<VoidNamespace*>(rawNs), vec.release());
+    } else if (elemId == BackendDataType::ROW_BK) {
+        auto rows = std::make_unique<std::vector<RowData*>>();
+        while (valInput.Available() > 0) {
+            auto* row = static_cast<RowData*>(elemSer->deserialize(valInput));
+            rows->push_back(row->copy());
+            if (valInput.Available() > 0) valInput.readByte();
+        }
+        const auto nsType = stateInfo_.namespaceSerializer->getBackendId();
+        if (nsType == BackendDataType::BIGINT_BK) {
+            auto* table =
+                reinterpret_cast<CopyOnWriteStateTable<K, int64_t, std::vector<RowData*>*>*>(stateInfo_.mainTablePtr);
+            table->put(*static_cast<K*>(rawKey), keyGroupId_, *static_cast<int64_t*>(rawNs), rows.release());
+        } else if (nsType == BackendDataType::VOID_NAMESPACE_BK) {
+            auto* table = reinterpret_cast<CopyOnWriteStateTable<K, VoidNamespace, std::vector<RowData*>*>*>(
+                stateInfo_.mainTablePtr);
+            table->put(*static_cast<K*>(rawKey), keyGroupId_, *static_cast<VoidNamespace*>(rawNs), rows.release());
+        } else {
+            for (auto* row : *rows) delete row;
+            throw std::runtime_error("Unsupported namespace for restored RowData ListState");
+        }
     } else {
         ERROR_RELEASE(
             "HeapRestoreKVState: Error: unsupported LIST element type " << static_cast<int>(elemId) << " for state '"

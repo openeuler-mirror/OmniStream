@@ -85,14 +85,14 @@ public:
 
             Encoding encoding = static_cast<Encoding>(encodingNum);
             if (encoding == OMNI_FLAT) {
-                if (dataType == OMNI_CHAR || dataType == OMNI_VARCHAR) {
-                    batch->Append(deserializeCharVector(rowCnt, buffer));
+                if (dataType == OMNI_CHAR || dataType == OMNI_VARCHAR || dataType == OMNI_VARBINARY) {
+                    batch->Append(deserializeCharVector(rowCnt, buffer, dataType));
                 } else {
                     batch->Append(deserializePrimitiveVector(rowCnt, buffer, dataType));
                 }
             } else if (encoding == OMNI_DICTIONARY) {
-                if (dataType == OMNI_CHAR || dataType == OMNI_VARCHAR) {
-                    batch->Append(deserializeStringDictionaryContainerVector(rowCnt, buffer));
+                if (dataType == OMNI_CHAR || dataType == OMNI_VARCHAR || dataType == OMNI_VARBINARY) {
+                    batch->Append(deserializeStringDictionaryContainerVector(rowCnt, buffer, dataType));
                 } else {
                     throw std::runtime_error("Unsupported data type");
                 }
@@ -111,8 +111,13 @@ public:
             case OMNI_LONG:
             case OMNI_DATE64:
             case OMNI_TIME64:
+            case OMNI_TIME_WITHOUT_TIME_ZONE:
+            case OMNI_TIMESTAMP_WITHOUT_TIME_ZONE:
+            case OMNI_TIMESTAMP_WITH_TIME_ZONE:
+            case OMNI_TIMESTAMP_WITH_LOCAL_TIME_ZONE:
+            case OMNI_INTERVAL_DAY_TIME:
             case OMNI_TIMESTAMP: {
-                Vector<int64_t>* vector64 = new Vector<int64_t>(vectorSize);
+                Vector<int64_t>* vector64 = new Vector<int64_t>(vectorSize, dataType);
                 baseVector = vector64;
                 deserializeInt64(vector64, buffer);
                 break;
@@ -125,8 +130,9 @@ public:
                 break;
             }
             case OMNI_INT:
+            case OMNI_INTERVAL_MONTHS:
             case OMNI_DATE32: {
-                Vector<int32_t>* vector32 = new Vector<int32_t>(vectorSize);
+                Vector<int32_t>* vector32 = new Vector<int32_t>(vectorSize, dataType);
                 baseVector = vector32;
                 deserializeInt32(vector32, buffer);
                 break;
@@ -143,6 +149,12 @@ public:
                 Vector<double>* vectorDouble = new Vector<double>(vectorSize);
                 baseVector = vectorDouble;
                 deserializeDouble(vectorDouble, buffer);
+                break;
+            }
+            case OMNI_FLOAT: {
+                Vector<float>* vectorFloat = new Vector<float>(vectorSize);
+                baseVector = vectorFloat;
+                deserializeFloat(vectorFloat, buffer);
                 break;
             }
             case OMNI_BOOLEAN: {
@@ -162,14 +174,15 @@ public:
         return baseVector;
     }
 
-    static Vector<LargeStringContainer<std::string_view>>* deserializeCharVector(int32_t size, uint8_t*& buffer)
+    static Vector<LargeStringContainer<std::string_view>>* deserializeCharVector(
+        int32_t size, uint8_t*& buffer, DataTypeId dataType)
     {
         int32_t stringBodySize;
         memcpy_s(&stringBodySize, sizeof(int32_t), buffer, sizeof(int32_t));
         buffer += sizeof(int32_t);
 
         Vector<LargeStringContainer<std::string_view>>* charVector =
-            new Vector<LargeStringContainer<std::string_view>>(size, stringBodySize);
+            new Vector<LargeStringContainer<std::string_view>>(size, stringBodySize, dataType);
         deserializeNulls(charVector, buffer, size);
 
         // deserialize offset data
@@ -232,6 +245,15 @@ public:
         buffer += sizeof(double) * size;
     }
 
+    static void deserializeFloat(Vector<float>* vectorFloat, uint8_t*& buffer)
+    {
+        int32_t size = vectorFloat->GetSize();
+        deserializeNulls(vectorFloat, buffer, size);
+        float* data = UnsafeVector::GetRawValues(vectorFloat);
+        memcpy_s(data, sizeof(float) * size, buffer, sizeof(float) * size);
+        buffer += sizeof(float) * size;
+    }
+
     static void deserializeBool(Vector<bool>* vectorBool, uint8_t*& buffer)
     {
         int32_t size = vectorBool->GetSize();
@@ -251,7 +273,7 @@ public:
     }
 
     static Vector<DictionaryContainer<std::string_view, LargeStringContainer>>*
-    deserializeStringDictionaryContainerVector(int32_t rowCnt, uint8_t*& buffer)
+    deserializeStringDictionaryContainerVector(int32_t rowCnt, uint8_t*& buffer, DataTypeId dataType)
     {
         int32_t* values = new int32_t[rowCnt];
         memcpy_s(values, sizeof(int32_t) * rowCnt, buffer, sizeof(int32_t) * rowCnt);
@@ -309,7 +331,7 @@ public:
             values, rowCnt, stringContainer, dictSize, dictOffset);
         auto newNullsBuffer = new NullsBuffer(rowCnt, nullsBuffer);
         auto stringDictionaryVector =
-            new Vector<DictionaryContainer<std::string_view>>(rowCnt, dictionary, newNullsBuffer, false, OMNI_CHAR);
+            new Vector<DictionaryContainer<std::string_view>>(rowCnt, dictionary, newNullsBuffer, false, dataType);
 
         return stringDictionaryVector;
     }
@@ -412,7 +434,8 @@ private:
             DataTypeId dataType = static_cast<DataTypeId>(*cursor++);
             size_t nullBytes = omniruntime::vec::NullsBuffer::CalculateNbytes(rowCnt);
 
-            if (encoding == OMNI_FLAT && (dataType == OMNI_CHAR || dataType == OMNI_VARCHAR)) {
+            const bool isString = dataType == OMNI_CHAR || dataType == OMNI_VARCHAR || dataType == OMNI_VARBINARY;
+            if (encoding == OMNI_FLAT && isString) {
                 int32_t bodySize = readInt32("stringBodySize");
                 skip(nullBytes, "string null bitmap");
                 validateStringData(rowCnt, bodySize, "string");
@@ -423,18 +446,25 @@ private:
                     case OMNI_LONG:
                     case OMNI_DATE64:
                     case OMNI_TIME64:
+                    case OMNI_TIME_WITHOUT_TIME_ZONE:
+                    case OMNI_TIMESTAMP_WITHOUT_TIME_ZONE:
+                    case OMNI_TIMESTAMP_WITH_TIME_ZONE:
+                    case OMNI_TIMESTAMP_WITH_LOCAL_TIME_ZONE:
+                    case OMNI_INTERVAL_DAY_TIME:
                     case OMNI_TIMESTAMP:
                     case OMNI_DECIMAL64: elementSize = sizeof(int64_t); break;
                     case OMNI_INT:
+                    case OMNI_INTERVAL_MONTHS:
                     case OMNI_DATE32: elementSize = sizeof(int32_t); break;
                     case OMNI_SHORT: elementSize = sizeof(int16_t); break;
                     case OMNI_DOUBLE: elementSize = sizeof(double); break;
+                    case OMNI_FLOAT: elementSize = sizeof(float); break;
                     case OMNI_BOOLEAN: elementSize = sizeof(bool); break;
                     case OMNI_DECIMAL128: elementSize = sizeof(Decimal128); break;
                     default: fail("unsupported flat dataType=" + std::to_string(static_cast<int>(dataType)));
                 }
                 skip(arrayBytes(rowCnt, elementSize, "primitive data"), "primitive data");
-            } else if (encoding == OMNI_DICTIONARY && (dataType == OMNI_CHAR || dataType == OMNI_VARCHAR)) {
+            } else if (encoding == OMNI_DICTIONARY && isString) {
                 skip(arrayBytes(rowCnt, sizeof(int32_t), "dictionary ids"), "dictionary ids");
                 int32_t dictOffset = readInt32("dictOffset");
                 int32_t dictSize = readInt32("dictSize");

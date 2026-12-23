@@ -12,16 +12,34 @@
 
 #include "table/data/vectorbatch/VectorBatch.h"
 #include <gtest/gtest.h>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string.h>
 #include <utility>
 #include "OmniOperatorJIT/core/test/util/test_util.h"
 #include "partition/consumer/RemoteInputChannel.h"
 #include "streaming/runtime/streamrecord/StreamRecord.h"
+#include "runtime/state/UUID.h"
 #include "table/utils/VectorBatchSerializationUtils.h"
 #include "table/utils/VectorBatchDeserializationUtils.h"
 
 using namespace omnistream;
+
+TEST(VectorBatchTest, JsonNullOverwritesPreviousValue)
+{
+    int32_t values[] = {2, 12345, 0};
+    omnistream::VectorBatch batch(3);
+    batch.Append(omniruntime::TestUtil::CreateVector<int32_t>(3, values));
+    batch.Get(0)->SetNull(1);
+    nlohmann::ordered_json json;
+    batch.convertToJson(json, 0, {}, {"INTEGER"}, {"level"});
+    EXPECT_EQ(json.at("level"), 2);
+    batch.convertToJson(json, 1, {}, {"INTEGER"}, {"level"});
+    EXPECT_TRUE(json.at("level").is_null());
+    batch.convertToJson(json, 2, {}, {"INTEGER"}, {"level"});
+    EXPECT_EQ(json.at("level"), 0);
+}
 
 TEST(VectorBatchTest, TakesOwnershipOfBaseVectorBatch)
 {
@@ -85,6 +103,50 @@ TEST(VectorBatchTest, GetRowKindArrayTest)
     EXPECT_EQ(rowKinds[1], rowKind2);
 }
 
+TEST(VectorBatchTest, TransformTimeWithTimeZoneTest)
+{
+    constexpr int rowCount = 3;
+    int64_t values[rowCount] = {1609459200000LL, -1LL, 1609459200000LL};
+    omnistream::VectorBatch vectorBatch(rowCount);
+    vectorBatch.Append(omniruntime::TestUtil::CreateVector<int64_t>(rowCount, values));
+
+    EXPECT_EQ(vectorBatch.TransformTimeWithTimeZone(0, 0, "UTC"), "2021-01-01 00:00:00.000");
+    EXPECT_EQ(vectorBatch.TransformTimeWithTimeZone(0, 0, "Asia/Shanghai"), "2021-01-01 08:00:00.000");
+    EXPECT_EQ(vectorBatch.TransformTimeWithTimeZone(0, 0, "GMT+08:00"), "2021-01-01 08:00:00.000");
+    EXPECT_EQ(vectorBatch.TransformTimeWithTimeZone(0, 0, "+08:00"), "2021-01-01 08:00:00.000");
+    EXPECT_EQ(vectorBatch.TransformTimeWithTimeZone(0, 1, "UTC"), "1969-12-31 23:59:59.999");
+    EXPECT_THROW(vectorBatch.TransformTimeWithTimeZone(0, 2, "Not/AZone"), std::exception);
+}
+
+TEST(VectorBatchTest, WriteIntervalsLikeFlinkPrint)
+{
+    constexpr int rowCount = 6;
+    omnistream::VectorBatch batch(rowCount);
+    auto* months = new omniruntime::vec::Vector<int32_t>(rowCount, omniruntime::type::OMNI_INTERVAL_MONTHS);
+    auto* millis = new omniruntime::vec::Vector<int64_t>(rowCount, omniruntime::type::OMNI_INTERVAL_DAY_TIME);
+    batch.Append(months);
+    batch.Append(millis);
+    const int32_t monthValues[] = {14, 0, -5, 5, 1, 0};
+    const int64_t millisValues[] = {864000000, 0, -3723004, -1, 60120, INT64_MIN};
+    for (int i = 0; i < rowCount; ++i) {
+        months->SetValue(i, monthValues[i]);
+        millis->SetValue(i, millisValues[i]);
+    }
+    months->SetNull(5);
+
+    auto path = (std::filesystem::temp_directory_path() / (UUID::randomUUID().ToString() + ".txt")).string();
+    batch.writeToFile(path);
+    std::ifstream file(path);
+    const std::string output((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    std::filesystem::remove(path);
+    EXPECT_EQ(output, "+I,P14M,PT240H\n"
+                      "+I,P0D,PT0S\n"
+                      "+I,P-5M,PT-1H-2M-3.004S\n"
+                      "+I,P5M,PT-0.001S\n"
+                      "+I,P1M,PT1M0.12S\n"
+                      "+I,NULL,PT-2562047788015H-12M-55.808S\n");
+}
+
 TEST(VectorBatchTest, DISABLED_NullValueTest)
 {
     int rowCnt = 5;
@@ -119,6 +181,50 @@ int readDataType(uint8_t*& buffer)
     memcpy_s(&dataType, sizeof(dataType), buffer, sizeof(dataType));
     buffer += sizeof(dataType);
     return dataType;
+}
+
+TEST(VectorBatchTest, PreservesFlinkLogicalTypesAcrossNetwork)
+{
+    using namespace omniruntime::type;
+    using BinaryVector = omniruntime::vec::Vector<omniruntime::vec::LargeStringContainer<std::string_view>>;
+    constexpr int32_t rowCount = 2;
+    omnistream::VectorBatch batch(rowCount);
+    auto* months = new omniruntime::vec::Vector<int32_t>(rowCount, OMNI_INTERVAL_MONTHS);
+    months->SetValue(0, -13);
+    months->SetNull(1);
+    batch.Append(months);
+    for (auto type : {OMNI_INTERVAL_DAY_TIME, OMNI_TIME_WITHOUT_TIME_ZONE, OMNI_TIMESTAMP_WITHOUT_TIME_ZONE,
+                      OMNI_TIMESTAMP_WITH_LOCAL_TIME_ZONE}) {
+        auto* column = new omniruntime::vec::Vector<int64_t>(rowCount, type);
+        column->SetValue(0, 45678);
+        column->SetNull(1);
+        batch.Append(column);
+    }
+    const std::string_view bytes("a\0b", 3);
+    auto* binary = new BinaryVector(rowCount, 3, OMNI_VARBINARY);
+    binary->SetValue(0, bytes);
+    binary->SetNull(1);
+    batch.Append(binary);
+
+    const int32_t size = VectorBatchSerializationUtils::calculateVectorBatchSerializableSize(&batch);
+    std::vector<uint8_t> buffer(size);
+    auto* cursor = buffer.data();
+    VectorBatchSerializationUtils::serializeVectorBatch(&batch, size, cursor);
+    ASSERT_EQ(cursor, buffer.data() + size);
+    cursor = buffer.data();
+    readDataType(cursor);
+    std::unique_ptr<omnistream::VectorBatch> result(
+        VectorBatchDeserializationUtils::deserializeVectorBatch(cursor, size - sizeof(int8_t)));
+    ASSERT_EQ(result->GetVectorCount(), batch.GetVectorCount());
+    for (int i = 0; i < batch.GetVectorCount(); ++i) {
+        ASSERT_EQ(result->Get(i)->GetTypeId(), batch.Get(i)->GetTypeId());
+        EXPECT_TRUE(result->Get(i)->IsNull(1));
+    }
+    EXPECT_EQ(result->GetValueAt<int32_t>(0, 0), -13);
+    for (int i = 1; i < 5; ++i) {
+        EXPECT_EQ(result->GetValueAt<int64_t>(i, 0), 45678);
+    }
+    EXPECT_EQ(static_cast<BinaryVector*>(result->Get(5))->GetValue(0), bytes);
 }
 
 TEST(VectorBatchTest, VectorBatchSerializationTestInt64)

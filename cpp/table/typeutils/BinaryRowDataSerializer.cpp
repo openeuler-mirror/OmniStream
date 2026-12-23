@@ -11,6 +11,9 @@
  */
 
 #include "BinaryRowDataSerializer.h"
+
+#include <algorithm>
+#include <memory>
 #include "../data/binary/BinarySegmentUtils.h"
 
 namespace {
@@ -26,13 +29,15 @@ BinaryRowDataSerializer::BinaryRowDataSerializer(int numFields) : numFields_(num
 }
 
 BinaryRowDataSerializer::BinaryRowDataSerializer(int numFields, const std::vector<std::string>& inputTypes)
-    : numFields_(numFields)
+    : numFields_(numFields), inputTypes_(inputTypes)
 {
-    inputTypes_ = inputTypes;
     fixedLengthPartSize_ = BinaryRowData::calculateFixPartSizeInBytes(numFields_);
-    reUse_ = new BinaryRowData(numFields_);
-    auto* bytes = new uint8_t[SEG_SIZE];
-    reUse_->own(bytes, 0, SEG_SIZE, SEG_SIZE);
+    auto row = std::make_unique<BinaryRowData>(numFields_);
+    const int capacity = std::max(SEG_SIZE, fixedLengthPartSize_);
+    auto bytes = std::make_unique<uint8_t[]>(capacity);
+    row->own(bytes.get(), 0, capacity, capacity);
+    bytes.release();
+    reUse_ = row.release();
 }
 
 BinaryRowDataSerializer::~BinaryRowDataSerializer()
@@ -42,24 +47,22 @@ BinaryRowDataSerializer::~BinaryRowDataSerializer()
 
 void* BinaryRowDataSerializer::deserialize(DataInputView& source)
 {
-    int length = source.readInt();
-
+    const int length = source.readInt();
     source.validateLength(length, MAX_ROW_SIZE_IN_BYTES);
-
-    if (length > reUse_->getBufferCapacity()) {
-        auto* expandedRow = new BinaryRowData(numFields_);
-        auto* expandedBytes = new uint8_t[length];
-        expandedRow->own(expandedBytes, 0, length, length);
-        delete reUse_;
-        reUse_ = expandedRow;
+    if (length < fixedLengthPartSize_) {
+        throw std::runtime_error("BinaryRowDataSerializer::deserialize invalid row length " + std::to_string(length));
     }
-
-    auto bytes = reUse_->getSegment();
-    LOG(" bytes: " << reinterpret_cast<long>(bytes) << " capacity: " << length << " offset : " << 0
-                   << " length: " << length);
-    source.readFully(bytes, reUse_->getBufferCapacity(), 0, length);
-    // PRINT_HEX(bytes, 0, length)
-    reUse_->setSizeInBytes(length);
+    if (length > reUse_->getBufferCapacity()) {
+        auto bytes = std::make_unique<uint8_t[]>(length);
+        source.readFully(bytes.get(), length, 0, length);
+        auto* previous = reUse_->getSegment();
+        reUse_->own(bytes.get(), 0, length, length);
+        bytes.release();
+        delete[] previous;
+    } else {
+        source.readFully(reUse_->getSegment(), reUse_->getBufferCapacity(), 0, length);
+        reUse_->setSizeInBytes(length);
+    }
 
     return reUse_;
 }

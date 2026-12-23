@@ -142,17 +142,24 @@ public:
     static omniruntime::vec::BaseVector* copyVectorByRowIds(
         omnistream::VectorBatch* vectorBatch, int32_t vectorIndex, std::vector<int32_t>& rowIds)
     {
+        if (vectorBatch == nullptr) {
+            THROW_RUNTIME_ERROR("vectorBatch cannot be nullptr");
+        }
+        auto* sourceVector = vectorBatch->Get(vectorIndex);
+        if (sourceVector == nullptr) {
+            THROW_RUNTIME_ERROR("vectorBatch contains a null vector at index " + std::to_string(vectorIndex));
+        }
         omniruntime::vec::BaseVector* result = nullptr;
-        if (vectorBatch->Get(vectorIndex)->GetEncoding() == omniruntime::vec::OMNI_FLAT ||
-            (vectorBatch->Get(vectorIndex)->GetTypeId() != omniruntime::type::OMNI_CHAR &&
-             vectorBatch->Get(vectorIndex)->GetTypeId() != omniruntime::type::OMNI_VARCHAR)) {
+        if (sourceVector->GetEncoding() == omniruntime::vec::OMNI_FLAT ||
+            (sourceVector->GetTypeId() != omniruntime::type::OMNI_CHAR &&
+             sourceVector->GetTypeId() != omniruntime::type::OMNI_VARCHAR)) {
             // The original vector is not varchar or it is varchar but flat
             result = omnistream::VectorBatchUtil::CopyPositionsVector(
-                vectorBatch->Get(vectorIndex), rowIds.data(), 0, static_cast<int32_t>(rowIds.size()));
+                sourceVector, rowIds.data(), 0, static_cast<int32_t>(rowIds.size()));
         } else {
             // It is a varchar dictionary, copy it out
             result = omnistream::VectorBatch::CopyPositionsAndFlatten(
-                vectorBatch->Get(vectorIndex), rowIds.data(), 0, static_cast<int32_t>(rowIds.size()));
+                sourceVector, rowIds.data(), 0, static_cast<int32_t>(rowIds.size()));
         }
         return result;
     }
@@ -166,6 +173,9 @@ public:
         }
         DataTypeId dataTypeId = vector->GetTypeId();
         switch (dataTypeId) {
+            case omniruntime::type::OMNI_INTERVAL_MONTHS:
+            case omniruntime::type::OMNI_INTERVAL_DAY_TIME:
+                return omniruntime::vec::VectorHelper::CopyPositionsVector(vector, positions, offset, length);
             case omniruntime::type::OMNI_INT:
             case omniruntime::type::OMNI_DATE32: {
                 return reinterpret_cast<omniruntime::vec::Vector<int32_t>*>(vector)->CopyPositions(
@@ -200,7 +210,10 @@ public:
             }
             case omniruntime::type::OMNI_LONG:
             case omniruntime::type::OMNI_TIMESTAMP:
-            case omniruntime::type::OMNI_DATE64: {
+            case omniruntime::type::OMNI_DATE64:
+            case omniruntime::type::OMNI_TIME_WITHOUT_TIME_ZONE:
+            case omniruntime::type::OMNI_TIMESTAMP_WITHOUT_TIME_ZONE:
+            case omniruntime::type::OMNI_TIMESTAMP_WITH_LOCAL_TIME_ZONE: {
                 return reinterpret_cast<omniruntime::vec::Vector<int64_t>*>(vector)->CopyPositions(
                     positions, offset, length);
             }
@@ -208,26 +221,29 @@ public:
                 return reinterpret_cast<omniruntime::vec::Vector<double>*>(vector)->CopyPositions(
                     positions, offset, length);
             }
+            case omniruntime::type::OMNI_FLOAT: {
+                // FLOAT 由 CSV source 直接产出（Vector<float>），下游复制位置时必须保留
+                // OMNI_FLOAT(19)，否则会落到 default 分支抛 "no such data type 19"。
+                return reinterpret_cast<omniruntime::vec::Vector<float>*>(vector)->CopyPositions(
+                    positions, offset, length);
+            }
             case omniruntime::type::OMNI_BOOLEAN: {
                 return reinterpret_cast<omniruntime::vec::Vector<bool>*>(vector)->CopyPositions(
                     positions, offset, length);
             }
+            case omniruntime::type::OMNI_VARBINARY:
             case omniruntime::type::OMNI_VARCHAR:
             case omniruntime::type::OMNI_CHAR: {
-                if (UNLIKELY((positions == nullptr) || (length < 0))) {
-                    std::string message("positions is null or the input length is incorrect: %d.", length);
-                    throw omniruntime::vec::OmniException("OPERATOR_RUNTIME_ERROR", message);
+                if (UNLIKELY(length < 0 || (length > 0 && positions == nullptr))) {
+                    throw omniruntime::vec::OmniException("OPERATOR_RUNTIME_ERROR", "invalid positions or length");
                 }
-                auto src = reinterpret_cast<
-                    omniruntime::vec::Vector<omniruntime::vec::LargeStringContainer<std::string_view>>*>(vector);
-                auto startPositions = positions + offset;
 
                 constexpr size_t maxStringContainerCapacity = static_cast<size_t>(std::numeric_limits<int>::max());
                 size_t totalBytes = 0;
                 for (int32_t i = 0; i < length; i++) {
-                    auto position = startPositions[i];
+                    auto position = positions[offset + i];
                     if (!vector->IsNull(position)) {
-                        auto valueSize = src->GetValue(position).size();
+                        auto valueSize = omniruntime::vec::VectorHelper::GetStringValueFromVector(vector, position).size();
                         if (UNLIKELY(valueSize > maxStringContainerCapacity - totalBytes)) {
                             throw omniruntime::vec::OmniException(
                                 "OPERATOR_RUNTIME_ERROR", "string container capacity exceeds the supported limit");
@@ -237,15 +253,13 @@ public:
                 }
 
                 auto dest = new omniruntime::vec::Vector<omniruntime::vec::LargeStringContainer<std::string_view>>(
-                    length, static_cast<int>(totalBytes));
+                    length, static_cast<int>(totalBytes), dataTypeId);
                 for (int32_t i = 0; i < length; i++) {
-                    auto position = startPositions[i];
+                    auto position = positions[offset + i];
                     if (vector->IsNull(position)) {
                         dest->SetNull(i);
-
                     } else {
-                        auto value = src->GetValue(position);
-                        dest->SetValue(i, value);
+                        dest->SetValue(i, omniruntime::vec::VectorHelper::GetStringValueFromVector(vector, position));
                     }
                 }
                 return dest;
@@ -254,6 +268,8 @@ public:
                 return reinterpret_cast<omniruntime::vec::Vector<omniruntime::type::Decimal128>*>(vector)
                     ->CopyPositions(positions, offset, length);
             }
+            case omniruntime::type::OMNI_MAP:
+                return omniruntime::vec::VectorHelper::CopyPositionsVector(vector, positions, offset, length);
             case omniruntime::type::OMNI_CONTAINER:
                 return reinterpret_cast<omniruntime::vec::ContainerVector*>(vector)->CopyPositions(
                     positions, offset, length);
@@ -326,6 +342,10 @@ public:
                 case omniruntime::type::DataTypeId::OMNI_DOUBLE:
                     value = std::to_string(
                         reinterpret_cast<omniruntime::vec::Vector<double>*>(vecBatch->Get(col))->GetValue(row));
+                    break;
+                case omniruntime::type::DataTypeId::OMNI_FLOAT:
+                    value = std::to_string(
+                        reinterpret_cast<omniruntime::vec::Vector<float>*>(vecBatch->Get(col))->GetValue(row));
                     break;
                 case omniruntime::type::DataTypeId::OMNI_INT:
                     value = std::to_string(

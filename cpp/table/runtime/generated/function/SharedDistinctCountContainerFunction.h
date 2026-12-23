@@ -20,6 +20,7 @@
 #include <tuple>
 #include <utility>
 #include <unordered_map>
+#include <variant>
 #include <vector>
 #include "../AggsHandleFunction.h"
 #include "../table/runtime/dataview/StateDataViewStore.h"
@@ -27,7 +28,7 @@
 
 class SharedDistinctCountContainerFunction : public AggsHandleFunction {
 public:
-    explicit SharedDistinctCountContainerFunction(std::string stateName = "distinct_acc_shared");
+    explicit SharedDistinctCountContainerFunction(std::string stateName = "distinctAcc");
 
     void addDistinctEntry(
         int aggFuncIndex, const std::string& aggType, int aggIdx, int filterIndex, const std::string& inputType);
@@ -84,20 +85,33 @@ private:
         bool valueIsNull = true;
     };
 
-    using PendingDistinctUpdates = std::unordered_map<RowData*, std::vector<std::tuple<long, long>>>;
+    template <typename Key>
+    struct DistinctKeyState {
+        DistinctKeyState() : mapView(nullptr)
+        {
+        }
+        KeyedStateMapViewWithKeysNullable<VoidNamespace, Key, long>* mapView;
+        std::unordered_map<RowData*, std::vector<std::tuple<Key, long>>> pendingUpdates;
+    };
+
     struct DistinctGroup {
         int aggIdx = -1;
         omniruntime::type::DataTypeId typeId = omniruntime::type::DataTypeId::OMNI_LONG;
         std::string stateName;
         std::vector<DistinctEntry*> groupEntries;
-        KeyedStateMapViewWithKeysNullable<VoidNamespace, long, long>* distinctMapView = nullptr;
-        PendingDistinctUpdates pendingDistinctUpdates;
+        std::variant<DistinctKeyState<long>, DistinctKeyState<std::u32string>> state;
     };
 
     bool shouldAccumulateForEntry(DistinctEntry* entry, RowData* inputRow) const;
     std::uint64_t collectCandidateMask(RowData* inputRow, const DistinctGroup& group) const;
     void applyMaskDelta(std::size_t groupIndex, std::uint64_t deltaMask);
-    long getRowFieldValue(RowData* row, int aggIdx, omniruntime::type::DataTypeId typeId, bool& isNull) const;
+    template <typename Key>
+    void addDistinctValue(
+        DistinctKeyState<Key>& state,
+        std::size_t groupIndex,
+        const Key& key,
+        std::uint64_t candidateMask,
+        RowData* batchGroupKey);
     void getOrCreateGroup(DistinctEntry* entry);
 
     std::string stateName_;
@@ -108,12 +122,6 @@ private:
     bool finalized_ = false;
     StateDataViewStore* store_ = nullptr;
     RowData* currentGroupKey_ = nullptr;
-    long getRowFieldValueFromVB(
-        omnistream::VectorBatch* input,
-        int columnIdx,
-        int rowIdx,
-        omniruntime::type::DataTypeId typeId,
-        bool& isNull) const;
 };
 
 #endif // FLINK_TNEL_SHARED_DISTINCT_COUNT_CONTAINER_FUNCTION_H

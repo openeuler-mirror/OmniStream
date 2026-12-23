@@ -70,8 +70,8 @@ export PATH=${MAVEN_HOME}/bin:${JAVA_HOME}/bin:$PATH
 export CLASSPATH=${JAVA_HOME}/lib:$CLASSPATH
 export LD_LIBRARY_PATH=/usr/local/lib:$LD_LIBRARY_PATH
 export LIBRARY_PATH=/usr/local/lib:$LIBRARY_PATH
-export C_INCLUDE_PATH=/opt/buildtools/rapidjson/include:/opt/buildtools:/usr/local/include:$C_INCLUDE_PATH
-export CPLUS_INCLUDE_PATH=/opt/buildtools/rapidjson/include:/opt/buildtools:/usr/local/include:$CPLUS_INCLUDE_PATH
+export C_INCLUDE_PATH=/opt/buildtools/libboundscheck/include:/opt/buildtools/rapidjson/include:/opt/buildtools:/usr/local/include:$C_INCLUDE_PATH
+export CPLUS_INCLUDE_PATH=/opt/buildtools/libboundscheck/include:/opt/buildtools/rapidjson/include:/opt/buildtools:/usr/local/include:$CPLUS_INCLUDE_PATH
 
 mvn --version
 #创建构建产物归档路径
@@ -115,10 +115,11 @@ function install_OmniOperatorJIT(){
     unzip -o boostkit-omniop-operator-${OmniOperatorJIT_Version}-aarch64/boostkit-omniop-bindings-${OmniOperatorJIT_Version}-aarch64.jar
     cp libboostkit-omniop-java-binding-${OmniOperatorJIT_Version}-aarch64.so ${WORKSPACE}/OmniStream/3rdparty/opt/java-binding
     popd
-    export LD_LIBRARY_PATH=/opt/buildtools/libboundscheck/lib:${WORKSPACE}/OmniStream/3rdparty/opt/lib/:$LD_LIBRARY_PATH
-    export LIBRARY_PATH=/opt/buildtools/libboundscheck/lib:${WORKSPACE}/OmniStream/3rdparty/opt/lib/:$LIBRARY_PATH
-    export C_INCLUDE_PATH=${WORKSPACE}/OmniStream/3rdparty/:${WORKSPACE}/OmniStream/3rdparty/opt/lib/include:$C_INCLUDE_PATH
-    export CPLUS_INCLUDE_PATH=${WORKSPACE}/OmniStream/3rdparty/:${WORKSPACE}/OmniStream/3rdparty/opt/lib/include:$CPLUS_INCLUDE_PATH
+    export PROTOBUF_HOME=/opt/buildtools/Protobuf-3.21.9
+    export LD_LIBRARY_PATH=/opt/buildtools/libboundscheck/lib:${WORKSPACE}/OmniStream/3rdparty/opt/lib/:$PROTOBUF_HOME/lib:/usr/local/lib:/usr/local/lib64:$LD_LIBRARY_PATH
+    export LIBRARY_PATH=/opt/buildtools/libboundscheck/lib:${WORKSPACE}/OmniStream/3rdparty/opt/lib/:$PROTOBUF_HOME/lib:/usr/local/lib:/usr/local/lib64:$LIBRARY_PATH
+    export C_INCLUDE_PATH=/usr/local/include/orc:${WORKSPACE}/OmniStream/3rdparty/:${WORKSPACE}/OmniStream/3rdparty/opt/lib/include:$PROTOBUF_HOME/include:/usr/local/include:$C_INCLUDE_PATH
+    export CPLUS_INCLUDE_PATH=/usr/local/include/orc:${WORKSPACE}/OmniStream/3rdparty/:${WORKSPACE}/OmniStream/3rdparty/opt/lib/include:$PROTOBUF_HOME/include:/usr/local/include:$CPLUS_INCLUDE_PATH
     cp ${WORKSPACE}/OmniStream/3rdparty/operator_binary/boostkit-omniop-operator-${OmniOperatorJIT_Version}-aarch64/*.so ${WORKSPACE}/tmpbinary/${module}/OmniStream_${Compiler_type}/
 }
 

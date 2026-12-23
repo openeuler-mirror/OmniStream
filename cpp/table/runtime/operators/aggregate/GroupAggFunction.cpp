@@ -19,6 +19,8 @@
 #include "runtime/generated/function/MinMaxFunction.h"
 #include "runtime/generated/function/SumFunction.h"
 #include "runtime/generated/function/udf/LastStringValueFunction.h"
+#include "runtime/generated/function/JsonObjectAggFunction.h"
+#include "runtime/generated/function/JsonArrayAggFunction.h"
 #include <algorithm>
 #include <iostream>
 #include <regex>
@@ -31,14 +33,18 @@ GroupAggFunction::GroupAggFunction(long stateRetentionTime, const nlohmann::json
       description(config)
 {
     indexOfCountStar = config["aggInfoList"]["indexOfCountStar"];
-    recordCounter = std::move(RecordCounter::of(indexOfCountStar));
     accTypes = config["aggInfoList"]["accTypes"].get<std::vector<std::string>>();
-    accTypes.erase(
-        std::remove_if(
-            accTypes.begin(),
-            accTypes.end(),
-            [](const std::string& type) { return type.find("RAW") != std::string::npos; }),
-        accTypes.end());
+    const auto isRawAccumulator = [](const std::string& type) { return type.find("RAW") != std::string::npos; };
+    if (indexOfCountStar >= 0 && indexOfCountStar < static_cast<int>(accTypes.size())) {
+        const auto countType = accTypes.cbegin() + indexOfCountStar;
+        if (isRawAccumulator(*countType)) {
+            throw std::runtime_error("GroupAggFunction: indexOfCountStar points to a RAW accumulator");
+        }
+        // RAW state fields are absent from the native accumulator row.
+        indexOfCountStar -= static_cast<int>(std::count_if(accTypes.cbegin(), countType, isRawAccumulator));
+    }
+    accTypes.erase(std::remove_if(accTypes.begin(), accTypes.end(), isRawAccumulator), accTypes.end());
+    recordCounter = RecordCounter::of(indexOfCountStar);
     aggValueTypes = config["aggInfoList"]["aggValueTypes"].get<std::vector<std::string>>();
     accumulatorArity = accTypes.size();
     generateUpdateBefore = config.value("generateUpdateBefore", false);
@@ -85,7 +91,9 @@ bool TimestampEqualiser(RowData* r1, RowData* r2, int colIdx)
 
 std::string extractAggFunction(const std::string& input)
 {
-    std::regex aggRegex(R"((?:MAX|COUNT|SUM|MIN|AVG|last_string_value_without_retract))", std::regex_constants::icase);
+    std::regex aggRegex(
+        R"((?:JSON_OBJECTAGG|JSON_ARRAYAGG|MAX|COUNT|SUM|MIN|AVG|last_string_value_without_retract))",
+        std::regex_constants::icase);
     std::smatch match;
     if (std::regex_search(input, match, aggRegex)) {
         return match.str();
@@ -129,6 +137,7 @@ struct AggCallMeta {
     std::string aggType;
     int filterIndex = -1;
     int aggIndex = -1;
+    std::vector<int> argIndexes;
     std::string aggDataType;
     bool isDistinctCount = false;
     bool shouldDoRetract = false;
@@ -154,13 +163,23 @@ void GroupAggFunction::open(const Configuration& parameters)
 
     int accStartingIndex = 0;
     int aggValueIndex = 0;
-    InitAggFunctions(accStartingIndex, aggValueIndex);
-
-    // When the value of consumeRetraction of any function in aggregateCalls is true,
-    // that is, the input stream may contain a pullback message,
-    // indexOfCountStar will not be -1 ，which is mainly used for the COUNT(*) operation.
-    // In this case, we initialize an extra count function.
-    if (indexOfCountStar != -1) {
+    const bool reusesCountStar = InitAggFunctions(accStartingIndex, aggValueIndex);
+    const bool hasCountStar = indexOfCountStar >= 0;
+    const bool countStarIsBigInt =
+        hasCountStar && indexOfCountStar < accumulatorArity &&
+        LogicalType::flinkTypeToOmniTypeId(accTypes[indexOfCountStar]) == DataTypeId::OMNI_LONG;
+    const bool hasInternalCountSlot =
+        countStarIsBigInt && indexOfCountStar == accStartingIndex && accumulatorArity - accStartingIndex == 1;
+    // Older plans omit countStarInserted. The internal COUNT(*) occupies the trailing scalar slot.
+    const bool countStarInserted = description["aggInfoList"].value("countStarInserted", hasInternalCountSlot);
+    if (indexOfCountStar < -1 || (countStarInserted && !hasInternalCountSlot) ||
+        (!countStarInserted && hasCountStar && (!countStarIsBigInt || !reusesCountStar))) {
+        throw std::runtime_error(
+            "GroupAggFunction open: invalid COUNT(*) binding, indexOfCountStar=" + std::to_string(indexOfCountStar) +
+            ", bound slots=" + std::to_string(accStartingIndex) +
+            ", accumulatorArity=" + std::to_string(accumulatorArity));
+    }
+    if (countStarInserted) {
         auto* function = new CountFunction(-1, "BIGINT", -1, -1, -1);
         function->setCountStart(true);
         function->bindAccValueIndex(accStartingIndex, -1);
@@ -171,7 +190,9 @@ void GroupAggFunction::open(const Configuration& parameters)
     LOG("group agg accStartingIndex: " << accStartingIndex);
     LOG("group agg accumulatorArity: " << accumulatorArity);
     if (accStartingIndex != accumulatorArity) {
-        throw std::runtime_error("GroupAggFunction open: accStartingIndex does not match accumulatorArity");
+        throw std::runtime_error(
+            "GroupAggFunction open: accStartingIndex " + std::to_string(accStartingIndex) +
+            " does not match accumulatorArity " + std::to_string(accumulatorArity));
     }
     if (aggValueIndex != static_cast<int>(aggValueTypes.size())) {
         throw std::runtime_error("GroupAggFunction open: aggValueIndex does not match aggValueTypes size");
@@ -185,7 +206,7 @@ void GroupAggFunction::open(const Configuration& parameters)
     sharedAccmulators = BinaryRowData::createBinaryRowDataWithMem(accTypes.size());
 }
 
-void GroupAggFunction::InitAggFunctions(int& accStartingIndex, int& aggValueIndex)
+bool GroupAggFunction::InitAggFunctions(int& accStartingIndex, int& aggValueIndex)
 {
     functions.clear();
     std::vector<std::string> types = handleInputTypes();
@@ -229,6 +250,7 @@ void GroupAggFunction::InitAggFunctions(int& accStartingIndex, int& aggValueInde
         meta.filterIndex = aggCall["filterArg"].get<int>();
 
         const auto argIndexes = aggCall["argIndexes"].get<std::vector<int>>();
+        meta.argIndexes = argIndexes;
         meta.aggIndex = argIndexes.empty() ? -1 : argIndexes[0];
 
         auto distinctInfoIt = distinctInfoMap.find(meta.aggFuncIndex);
@@ -283,6 +305,37 @@ void GroupAggFunction::InitAggFunctions(int& accStartingIndex, int& aggValueInde
             function = sumFunction;
         } else if (meta.aggType == "last_string_value_without_retract") {
             function = new LastStringValueFunction(meta.aggIndex, meta.aggDataType, -1, -1);
+        } else if (meta.aggType == "JSON_OBJECTAGG") {
+            // JSON_OBJECTAGG(KEY key VALUE value [ {NULL|ABSENT} ON NULL ]): two arguments (key, value).
+            // Acc/value indices are bound later via bindAccValueIndex(); state lives in a keyed MapView,
+            // so accumulatorSlots()==0 keeps accStartingIndex aligned with accumulatorArity.
+            if (meta.argIndexes.size() < 2) {
+                throw std::runtime_error("JSON_OBJECTAGG requires KEY and VALUE arguments: " + meta.aggTypeStr);
+            }
+            int keyIdx = meta.argIndexes[0];
+            int valIdx = meta.argIndexes[1];
+            // Default is NULL ON NULL; only an explicit "ABSENT ON NULL" clause drops null values.
+            bool onNullAbsent = meta.aggTypeStr.find("ABSENT") != std::string::npos;
+            auto* jsonObjFunction = new JsonObjectAggFunction(
+                keyIdx, valIdx, types[keyIdx], types[valIdx], meta.aggFuncIndex, onNullAbsent, meta.filterIndex);
+            jsonObjFunction->open(
+                new PerKeyStateDataViewStore(dynamic_cast<StreamingRuntimeContext<RowData*>*>(getRuntimeContext())));
+            function = jsonObjFunction;
+        } else if (meta.aggType == "JSON_ARRAYAGG") {
+            // JSON_ARRAYAGG(items [ {NULL|ABSENT} ON NULL ]): single argument. See JSON_OBJECTAGG above for
+            // the acc/value-index and MapView notes (accumulatorSlots()==0, indices bound later).
+            if (meta.argIndexes.empty()) {
+                throw std::runtime_error("JSON_ARRAYAGG requires an argument: " + meta.aggTypeStr);
+            }
+            int itemIdx = meta.argIndexes[0];
+            // Planner names carry the ON NULL clause as a suffix: JSON_ARRAYAGG_ABSENT_ON_NULL (default)
+            // vs JSON_ARRAYAGG_NULL_ON_NULL. Match on "ABSENT" (underscore-joined, not spaced).
+            bool onNullAbsent = meta.aggTypeStr.find("ABSENT") != std::string::npos;
+            auto* jsonArrFunction =
+                new JsonArrayAggFunction(itemIdx, types[itemIdx], meta.aggFuncIndex, onNullAbsent, meta.filterIndex);
+            jsonArrFunction->open(
+                new PerKeyStateDataViewStore(dynamic_cast<StreamingRuntimeContext<RowData*>*>(getRuntimeContext())));
+            function = jsonArrFunction;
         } else {
             throw std::runtime_error("Unsupported aggregate type: " + meta.aggTypeStr);
         }
@@ -299,6 +352,7 @@ void GroupAggFunction::InitAggFunctions(int& accStartingIndex, int& aggValueInde
 
     int nextAccIndex = accStartingIndex;
     int nextValueIndex = aggValueIndex;
+    bool reusesCountStar = false;
     for (const auto& meta : sortedMetas) {
         if (meta.isDistinctCount) {
             sharedDistinctContainer->bindEntryAccValueIndex(meta.aggFuncIndex, nextAccIndex, nextValueIndex);
@@ -313,6 +367,10 @@ void GroupAggFunction::InitAggFunctions(int& accStartingIndex, int& aggValueInde
         }
         AggsHandleFunction* function = funcIt->second;
         function->bindAccValueIndex(nextAccIndex, nextValueIndex);
+        if (nextAccIndex == indexOfCountStar && meta.aggType == "COUNT" && meta.argIndexes.empty() &&
+            meta.filterIndex < 0) {
+            reusesCountStar = true;
+        }
         nextAccIndex += function->accumulatorSlots();
         if (function->hasAggOutput()) {
             nextValueIndex++;
@@ -321,6 +379,7 @@ void GroupAggFunction::InitAggFunctions(int& accStartingIndex, int& aggValueInde
 
     accStartingIndex = nextAccIndex;
     aggValueIndex = nextValueIndex;
+    return reusesCountStar;
 }
 
 JoinedRowData* GroupAggFunction::getResultRow()
@@ -549,7 +608,7 @@ void GroupAggFunction::deleteRowData(vector<RowData*>& rowVector)
 void GroupAggFunction::setInt(
     omniruntime::vec::VectorBatch* outputBatch, int numRows, int colIndex, std::vector<RowData*> vec)
 {
-    auto* vector = new omniruntime::vec::Vector<int64_t>(numRows);
+    auto* vector = new omniruntime::vec::Vector<int32_t>(numRows);
     for (int rowIndex = 0; rowIndex < numRows; ++rowIndex) {
         if (vec[rowIndex]->isNullAt(colIndex)) {
             vector->SetNull(rowIndex);

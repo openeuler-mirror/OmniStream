@@ -31,6 +31,7 @@
 #include "runtime/state/heap/HeapPriorityQueueSnapshotRestoreWrapperBase.h"
 #include "table/data/RowData.h"
 #include "table/runtime/operators/window/TimeWindow.h"
+#include "table/typeutils/RowDataIntPairSerializer.h"
 
 /**
  * Builds the synchronous Heap snapshot resources for checkpoint/savepoint.
@@ -213,6 +214,14 @@ private:
                         preparedData.stateIterators.push_back(
                             std::make_unique<HeapSingleStateIterator<K, VoidNamespace, RowData*>>(
                                 table, kvStateId, preparedData.keyGroupPrefixBytes));
+                    } else if (dataId == BackendDataType::ROW_LIST_BK) {
+                        auto* table =
+                            reinterpret_cast<CopyOnWriteStateTable<K, VoidNamespace, std::vector<RowData*>*>*>(
+                                stateTablePtr);
+                        preparedData.metaInfoSnapshots.push_back(table->getMetaInfo()->snapshot());
+                        preparedData.stateIterators.push_back(
+                            std::make_unique<HeapSingleStateIterator<K, VoidNamespace, std::vector<RowData*>*>>(
+                                table, kvStateId, preparedData.keyGroupPrefixBytes));
                     } else if (dataId == BackendDataType::SET_LONG) {
                         auto* table = reinterpret_cast<CopyOnWriteStateTable<K, VoidNamespace, std::vector<long>*>*>(
                             stateTablePtr);
@@ -284,8 +293,38 @@ private:
                         preparedData.stateIterators.push_back(
                             std::make_unique<HeapSingleStateIterator<K, VoidNamespace, S>>(
                                 table, kvStateId, preparedData.keyGroupPrefixBytes));
+                    } else if (keyId == BackendDataType::BIGINT_BK && valueId == BackendDataType::ROW_BK) {
+                        using S = emhash7::HashMap<int64_t, RowData*>*;
+                        auto* table = reinterpret_cast<CopyOnWriteStateTable<K, VoidNamespace, S>*>(stateTablePtr);
+                        preparedData.metaInfoSnapshots.push_back(table->getMetaInfo()->snapshot());
+                        preparedData.stateIterators.push_back(
+                            std::make_unique<HeapSingleStateIterator<K, VoidNamespace, S>>(
+                                table, kvStateId, preparedData.keyGroupPrefixBytes));
                     } else if (keyId == BackendDataType::VARCHAR_BK && valueId == BackendDataType::INT_BK) {
                         using S = emhash7::HashMap<std::string, int>*;
+                        auto* table = reinterpret_cast<CopyOnWriteStateTable<K, VoidNamespace, S>*>(stateTablePtr);
+                        preparedData.metaInfoSnapshots.push_back(table->getMetaInfo()->snapshot());
+                        preparedData.stateIterators.push_back(
+                            std::make_unique<HeapSingleStateIterator<K, VoidNamespace, S>>(
+                                table, kvStateId, preparedData.keyGroupPrefixBytes));
+                    } else if (keyId == BackendDataType::VARCHAR_BK && valueId == BackendDataType::EXTERNAL_BIGINT_BK) {
+                        using S = emhash7::HashMap<std::u32string, int64_t>*;
+                        auto* table = reinterpret_cast<CopyOnWriteStateTable<K, VoidNamespace, S>*>(stateTablePtr);
+                        preparedData.metaInfoSnapshots.push_back(table->getMetaInfo()->snapshot());
+                        preparedData.stateIterators.push_back(
+                            std::make_unique<HeapSingleStateIterator<K, VoidNamespace, S>>(
+                                table, kvStateId, preparedData.keyGroupPrefixBytes));
+                    } else if (keyId == BackendDataType::VARCHAR_BK && valueId == BackendDataType::VARCHAR_BK) {
+                        // JSON_OBJECTAGG: MapView<VoidNamespace, std::string, std::string>.
+                        using S = emhash7::HashMap<std::string, std::string>*;
+                        auto* table = reinterpret_cast<CopyOnWriteStateTable<K, VoidNamespace, S>*>(stateTablePtr);
+                        preparedData.metaInfoSnapshots.push_back(table->getMetaInfo()->snapshot());
+                        preparedData.stateIterators.push_back(
+                            std::make_unique<HeapSingleStateIterator<K, VoidNamespace, S>>(
+                                table, kvStateId, preparedData.keyGroupPrefixBytes));
+                    } else if (keyId == BackendDataType::BIGINT_BK && valueId == BackendDataType::VARCHAR_BK) {
+                        // JSON_ARRAYAGG: MapView<VoidNamespace, long, std::string>.
+                        using S = emhash7::HashMap<int64_t, std::string>*;
                         auto* table = reinterpret_cast<CopyOnWriteStateTable<K, VoidNamespace, S>*>(stateTablePtr);
                         preparedData.metaInfoSnapshots.push_back(table->getMetaInfo()->snapshot());
                         preparedData.stateIterators.push_back(
@@ -327,8 +366,35 @@ private:
                         preparedData.stateIterators.push_back(
                             std::make_unique<HeapSingleStateIterator<K, VoidNamespace, S>>(
                                 table, kvStateId, preparedData.keyGroupPrefixBytes));
+                    } else if (keyId == BackendDataType::BIGINT_BK && valueId == BackendDataType::ROW_LIST_BK) {
+                        using S = emhash7::HashMap<int64_t, std::vector<RowData*>*>*;
+                        auto* table = reinterpret_cast<CopyOnWriteStateTable<K, VoidNamespace, S>*>(stateTablePtr);
+                        preparedData.metaInfoSnapshots.push_back(table->getMetaInfo()->snapshot());
+                        preparedData.stateIterators.push_back(
+                            std::make_unique<HeapSingleStateIterator<K, VoidNamespace, S>>(
+                                table, kvStateId, preparedData.keyGroupPrefixBytes));
                     } else if (keyId == BackendDataType::ROW_BK && valueId == BackendDataType::ROW_LIST_BK) {
-                        using S = emhash7::HashMap<RowData*, std::vector<RowData*>*>*;
+                        if (nsBackendId == BackendDataType::BIGINT_BK) {
+                            // Window rank "window_rank": MapState<RowData, List<RowData>>
+                            // partitioned by the window-end namespace.
+                            using S = emhash7::HashMap<RowData*, std::vector<RowData*>*>*;
+                            auto* table = reinterpret_cast<CopyOnWriteStateTable<K, int64_t, S>*>(stateTablePtr);
+                            preparedData.metaInfoSnapshots.push_back(table->getMetaInfo()->snapshot());
+                            preparedData.stateIterators.push_back(
+                                std::make_unique<HeapSingleStateIterator<K, int64_t, S>>(
+                                    table, kvStateId, preparedData.keyGroupPrefixBytes));
+                        } else {
+                            using S = emhash7::HashMap<RowData*, std::vector<RowData*>*>*;
+                            auto* table = reinterpret_cast<CopyOnWriteStateTable<K, VoidNamespace, S>*>(stateTablePtr);
+                            preparedData.metaInfoSnapshots.push_back(table->getMetaInfo()->snapshot());
+                            preparedData.stateIterators.push_back(
+                                std::make_unique<HeapSingleStateIterator<K, VoidNamespace, S>>(
+                                    table, kvStateId, preparedData.keyGroupPrefixBytes));
+                        }
+                    } else if (keyId == BackendDataType::ROW_BK && valueId == BackendDataType::ROW_INT_PAIR_BK) {
+                        // UpdatableTopNFunction "data-state-with-update":
+                        // MapState<rowKey RowData*, Tuple2-equivalent RowDataIntPair*>.
+                        using S = emhash7::HashMap<RowData*, RowDataIntPair*>*;
                         auto* table = reinterpret_cast<CopyOnWriteStateTable<K, VoidNamespace, S>*>(stateTablePtr);
                         preparedData.metaInfoSnapshots.push_back(table->getMetaInfo()->snapshot());
                         preparedData.stateIterators.push_back(

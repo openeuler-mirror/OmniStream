@@ -678,6 +678,17 @@ void HeapKeyedStateBackendBuilder<K>::restoreEntryToHeap(
                 static_cast<RowData*>(rawVal)->copy());
             delete static_cast<K*>(rawKey);
             delete static_cast<VoidNamespace*>(rawNs);
+        } else if (dataId == BackendDataType::ROW_LIST_BK) {
+            void* rawVal = info.valueSerializer->deserialize(valInput);
+            auto* table =
+                reinterpret_cast<CopyOnWriteStateTable<K, VoidNamespace, std::vector<RowData*>*>*>(stateTablePtr);
+            table->put(
+                *static_cast<K*>(rawKey),
+                keyGroupId,
+                *static_cast<VoidNamespace*>(rawNs),
+                static_cast<std::vector<RowData*>*>(rawVal));
+            delete static_cast<K*>(rawKey);
+            delete static_cast<VoidNamespace*>(rawNs);
         } else if (dataId == BackendDataType::SET_LONG) {
             void* rawVal = info.valueSerializer->deserialize(valInput);
             auto* table = reinterpret_cast<CopyOnWriteStateTable<K, VoidNamespace, std::vector<long>*>*>(stateTablePtr);
@@ -772,8 +783,25 @@ void HeapKeyedStateBackendBuilder<K>::restoreEntryToHeap(
             (mapKeyId == BackendDataType::EXTERNAL_BIGINT_BK && mapValId == BackendDataType::EXTERNAL_BIGINT_BK)) {
             addMapEntryToStateTable<int64_t, int64_t>(
                 backend, info, keyGroupId, rawKey, rawNs, mapKeySer, mapValSer, keyInput, valInput);
+        } else if (mapKeyId == BackendDataType::BIGINT_BK && mapValId == BackendDataType::ROW_BK) {
+            addMapEntryToStateTable<int64_t, RowData*>(
+                backend, info, keyGroupId, rawKey, rawNs, mapKeySer, mapValSer, keyInput, valInput);
+        } else if (mapKeyId == BackendDataType::BIGINT_BK && mapValId == BackendDataType::ROW_LIST_BK) {
+            addMapEntryToStateTable<int64_t, std::vector<RowData*>*>(
+                backend, info, keyGroupId, rawKey, rawNs, mapKeySer, mapValSer, keyInput, valInput);
         } else if (mapKeyId == BackendDataType::VARCHAR_BK && mapValId == BackendDataType::INT_BK) {
             addMapEntryToStateTable<std::string, int>(
+                backend, info, keyGroupId, rawKey, rawNs, mapKeySer, mapValSer, keyInput, valInput);
+        } else if (mapKeyId == BackendDataType::VARCHAR_BK && mapValId == BackendDataType::EXTERNAL_BIGINT_BK) {
+            addMapEntryToStateTable<std::u32string, int64_t>(
+                backend, info, keyGroupId, rawKey, rawNs, mapKeySer, mapValSer, keyInput, valInput);
+        } else if (mapKeyId == BackendDataType::VARCHAR_BK && mapValId == BackendDataType::VARCHAR_BK) {
+            // JSON_OBJECTAGG: MapView<VoidNamespace, std::string, std::string>.
+            addMapEntryToStateTable<std::string, std::string>(
+                backend, info, keyGroupId, rawKey, rawNs, mapKeySer, mapValSer, keyInput, valInput);
+        } else if (mapKeyId == BackendDataType::BIGINT_BK && mapValId == BackendDataType::VARCHAR_BK) {
+            // JSON_ARRAYAGG: MapView<VoidNamespace, long, std::string>.
+            addMapEntryToStateTable<int64_t, std::string>(
                 backend, info, keyGroupId, rawKey, rawNs, mapKeySer, mapValSer, keyInput, valInput);
         } else if (
             (mapKeyId == BackendDataType::OBJECT_BK || mapKeyId == BackendDataType::POJO_BK) &&
@@ -797,6 +825,11 @@ void HeapKeyedStateBackendBuilder<K>::restoreEntryToHeap(
                 backend, info, keyGroupId, rawKey, rawNs, mapKeySer, mapValSer, keyInput, valInput);
         } else if (mapKeyId == BackendDataType::ROW_BK && mapValId == BackendDataType::ROW_LIST_BK) {
             addMapEntryToStateTable<RowData*, std::vector<RowData*>*>(
+                backend, info, keyGroupId, rawKey, rawNs, mapKeySer, mapValSer, keyInput, valInput);
+        } else if (mapKeyId == BackendDataType::ROW_BK && mapValId == BackendDataType::ROW_INT_PAIR_BK) {
+            // UpdatableTopNFunction "data-state-with-update":
+            // MapState<rowKey RowData*, Tuple2-equivalent RowDataIntPair*>.
+            addMapEntryToStateTable<RowData*, RowDataIntPair*>(
                 backend, info, keyGroupId, rawKey, rawNs, mapKeySer, mapValSer, keyInput, valInput);
         } else {
             INFO_RELEASE(

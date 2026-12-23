@@ -14,6 +14,7 @@
 
 #include <memory>
 
+#include "OmniOperatorJIT/core/src/vector/map_vector.h"
 #include "runtime/metrics/SimpleCounter.h"
 #include "runtime/metrics/groups/TaskMetricGroup.h"
 #include "streaming/api/operators/CountingOutput.h"
@@ -171,6 +172,50 @@ TEST(BytesCountingOutputTest, CollectIncrementsSerializableSizeAndForwardsRecord
     EXPECT_EQ(fixture.bytesCounter->GetCount(), expectedBytes);
     EXPECT_EQ(fixture.downstream.collectCount, 1);
     EXPECT_EQ(fixture.downstream.collectedRecord, &record);
+}
+
+TEST(BytesCountingOutputTest, CountsMapOffsetsAndBothStringChildren)
+{
+    using StringVector = omniruntime::vec::Vector<LargeStringContainer<std::string_view>>;
+    using Utils = omnistream::VectorBatchSerializationUtils;
+    CountingOutputFixture fixture;
+    BytesCountingOutput output(&fixture.downstream, fixture.metricGroup, fixture.operatorConfig);
+    omnistream::VectorBatch batch(2);
+    auto keys = std::make_shared<StringVector>(1);
+    auto values = std::make_shared<StringVector>(1);
+    keys->SetValue(0, "k");
+    values->SetValue(0, "abc");
+    auto* map = new MapVector(2, keys, values);
+    map->SetOffset(0, 0);
+    map->SetOffset(1, 1);
+    map->SetNull(1);
+    batch.Append(map);
+    batch.Append(new ConstVector<int64_t>(42, OMNI_LONG, 2));
+    StreamRecord record(&batch);
+
+    const int32_t header = sizeof(int32_t) + 2 * sizeof(int8_t);
+    const int32_t stringOverhead = header + NullsBuffer::CalculateNbytes(1) + 3 * sizeof(int32_t);
+    const int32_t mapBytes = header + NullsBuffer::CalculateNbytes(2) + 3 * sizeof(int64_t) + 2 * stringOverhead + 4;
+    const int32_t constantBytes = header + NullsBuffer::CalculateNbytes(1) + sizeof(int64_t);
+    const int32_t payload = 2 * (sizeof(int64_t) + sizeof(RowKind)) + mapBytes + constantBytes;
+    EXPECT_EQ(batch.getSizeInBytes(), payload);
+    EXPECT_EQ(Utils::calculateVectorBatchPayloadSize(&batch), payload);
+    output.collect(&record);
+    EXPECT_EQ(fixture.bytesCounter->GetCount(), payload + sizeof(int8_t) + 3 * sizeof(int32_t));
+    EXPECT_EQ(fixture.downstream.collectedRecord, &record);
+}
+
+TEST(BytesCountingOutputTest, CountsOneValuePerConstantAndNoBodyForNull)
+{
+    using Utils = omnistream::VectorBatchSerializationUtils;
+    ConstVector<int64_t> number(42, OMNI_LONG, 100);
+    ConstVector<std::string_view> text("abc", OMNI_VARCHAR);
+    ConstVector<std::string_view> nullValue("", OMNI_VARCHAR);
+    nullValue.SetNull(0);
+    const int32_t overhead = sizeof(int32_t) + 2 * sizeof(int8_t) + NullsBuffer::CalculateNbytes(1);
+    EXPECT_EQ(Utils::calculateVectorSerializableSize(&number), overhead + sizeof(int64_t));
+    EXPECT_EQ(Utils::calculateVectorSerializableSize(&text), overhead + sizeof(int32_t) + 3);
+    EXPECT_EQ(Utils::calculateVectorSerializableSize(&nullValue), overhead);
 }
 
 TEST(BytesCountingOutputTest, CollectAccumulatesAcrossBatches)
