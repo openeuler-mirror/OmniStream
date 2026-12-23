@@ -12,11 +12,13 @@
 
 #include <algorithm>
 #include <mutex>
+#include <stdexcept>
 
 #include "LogicTypeUtils.h"
 #include "LogicalType.h"
 #include "RawType.h"
 #include "CharType.h"
+#include "DecimalType.h"
 #include "VarCharType.h"
 #include "TimestampWithoutTimeZoneType.h"
 #include "TimeWithoutTimeZoneType.h"
@@ -60,6 +62,7 @@ std::unordered_map<std::string, omniruntime::type::DataTypeId> LogicalType::name
 DataTypeId LogicalType::flinkTypeToOmniTypeId(const std::string& flinkType)
 {
     buildNameToIdMap();
+    // Deal with tailing "NOT NULL" and " *PROCTIME*"
     std::string basicStrippedType = LogicTypeUtils::stripFlinkTypeExtras(flinkType);
 
     // Typename has fixed format
@@ -69,7 +72,8 @@ DataTypeId LogicalType::flinkTypeToOmniTypeId(const std::string& flinkType)
     }
     // TIMESTAMP TYPE
     std::string typeStr;
-    if (basicStrippedType.substr(0, 13) == "TIMESTAMP_LTZ") {
+    if (LogicTypeUtils::startsWith(basicStrippedType, "TIMESTAMP_LTZ") ||
+        LogicTypeUtils::startsWith(basicStrippedType, "TIMESTAMP_WITH_LOCAL_TIME_ZONE(")) {
         return DataTypeId::OMNI_TIMESTAMP_WITH_LOCAL_TIME_ZONE;
     } else {
         typeStr = basicStrippedType.substr(basicStrippedType.find(')') + 1);
@@ -82,20 +86,9 @@ DataTypeId LogicalType::flinkTypeToOmniTypeId(const std::string& flinkType)
         }
     }
 
-    // DECIMAL TYPE
-    if (basicStrippedType.substr(0, 7) == "DECIMAL") {
-        size_t closeParen = basicStrippedType.find(')', 8);
-
-        std::string numbers = basicStrippedType.substr(8, closeParen - 8);
-
-        size_t commaPos = numbers.find(',');
-
-        int precision = std::stoi(numbers.substr(0, commaPos));
-        if (precision < 19) {
-            return OMNI_DECIMAL64;
-        } else {
-            return OMNI_DECIMAL128;
-        }
+    // The planner uses DECIMAL64(p,s)/DECIMAL128(p,s), while Flink uses DECIMAL(p,s).
+    if (LogicTypeUtils::startsWith(basicStrippedType, "DECIMAL")) {
+        return parseDecimalPrecisionScale(basicStrippedType).first < 19 ? OMNI_DECIMAL64 : OMNI_DECIMAL128;
     }
 
     // Typename has '(' format
@@ -121,16 +114,48 @@ DataTypeId LogicalType::flinkTypeToOmniTypeId(const std::string& flinkType)
     return DataTypeId::OMNI_INVALID;
 }
 
+std::pair<int32_t, int32_t> LogicalType::parseDecimalPrecisionScale(const std::string& flinkType)
+{
+    std::string basicStrippedType = LogicTypeUtils::stripFlinkTypeExtras(flinkType);
+    if (basicStrippedType.substr(0, 7) == "DECIMAL") {
+        size_t openParen = basicStrippedType.find('(');
+        size_t closeParen = basicStrippedType.find(')', openParen);
+        if (openParen == std::string::npos || closeParen == std::string::npos) {
+            return {DECIMAL64_DEFAULT_PRECISION, DECIMAL64_DEFAULT_SCALE};
+        }
+        std::string numbers = basicStrippedType.substr(openParen + 1, closeParen - openParen - 1);
+        size_t commaPos = numbers.find(',');
+        if (commaPos == std::string::npos) {
+            return {DECIMAL64_DEFAULT_PRECISION, DECIMAL64_DEFAULT_SCALE};
+        }
+        try {
+            int32_t precision = std::stoi(numbers.substr(0, commaPos));
+            int32_t scale = std::stoi(numbers.substr(commaPos + 1));
+            return {precision, scale};
+        } catch (...) {
+            return {DECIMAL64_DEFAULT_PRECISION, DECIMAL64_DEFAULT_SCALE};
+        }
+    }
+    return {DECIMAL64_DEFAULT_PRECISION, DECIMAL64_DEFAULT_SCALE};
+}
+
 LogicalType* LogicalType::flinkTypeToOmniType(const std::string& flinkType)
 {
     buildNameToIdMap();
-    const bool isNotNull = LogicTypeUtils::isNotNullType(flinkType);
     std::string basicStrippedType = LogicTypeUtils::stripFlinkTypeExtras(flinkType);
     nlohmann::json options = LogicTypeUtils::optionsFromFlinkType(basicStrippedType);
-    options["nullable"] = !isNotNull;
+    if (LogicTypeUtils::startsWith(basicStrippedType, "DECIMAL")) {
+        auto decimal = parseDecimalPrecisionScale(basicStrippedType);
+        options["precision"] = decimal.first;
+        options["scale"] = decimal.second;
+    }
+    const bool isNullable = !LogicTypeUtils::isNotNullType(flinkType);
+    // Nullability is encoded as a suffix in Flink's type string. Preserve it in
+    // the options consumed by every BasicLogicalType construction branch.
+    options["nullable"] = isNullable;
 
     if (LogicTypeUtils::startsWith(basicStrippedType, "RAW(")) {
-        return parseRawType(flinkType, basicStrippedType, !isNotNull);
+        return parseRawType(flinkType, basicStrippedType, isNullable);
     }
 
     auto it = nameToIdMap.find(basicStrippedType);
@@ -139,7 +164,8 @@ LogicalType* LogicalType::flinkTypeToOmniType(const std::string& flinkType)
     }
 
     std::string typeStr;
-    if (LogicTypeUtils::startsWith(basicStrippedType, "TIMESTAMP_LTZ")) {
+    if (LogicTypeUtils::startsWith(basicStrippedType, "TIMESTAMP_LTZ") ||
+        LogicTypeUtils::startsWith(basicStrippedType, "TIMESTAMP_WITH_LOCAL_TIME_ZONE(")) {
         return BasicLogicalType::getTypeBy(DataTypeId::OMNI_TIMESTAMP_WITH_LOCAL_TIME_ZONE, options);
     } else {
         typeStr = basicStrippedType.substr(basicStrippedType.find(')') + 1);
@@ -153,11 +179,8 @@ LogicalType* LogicalType::flinkTypeToOmniType(const std::string& flinkType)
     }
 
     if (LogicTypeUtils::startsWith(basicStrippedType, "DECIMAL")) {
-        size_t closeParen = basicStrippedType.find(')', 8);
-        std::string numbers = basicStrippedType.substr(8, closeParen - 8);
-        size_t commaPos = numbers.find(',');
-        int precision = std::stoi(numbers.substr(0, commaPos));
-        return BasicLogicalType::getTypeBy(precision < 19 ? OMNI_DECIMAL64 : OMNI_DECIMAL128, options);
+        return BasicLogicalType::getTypeBy(
+            options["precision"].get<int>() < 19 ? OMNI_DECIMAL64 : OMNI_DECIMAL128, options);
     }
 
     typeStr = basicStrippedType.substr(0, basicStrippedType.find('('));
@@ -215,7 +238,8 @@ bool LogicalType::isSharedLogicalType(const LogicalType* logicalType)
            logicalType == BasicLogicalType::TIMESTAMP_WITHOUT_TIME_ZONE ||
            logicalType == BasicLogicalType::TIMESTAMP_WITH_TIME_ZONE ||
            logicalType == BasicLogicalType::TIMESTAMP_WITH_LOCAL_TIME_ZONE ||
-           logicalType == BasicLogicalType::TIMESTAMP || logicalType == BasicLogicalType::INVALID_TYPE;
+           logicalType == BasicLogicalType::TIMESTAMP || logicalType == BasicLogicalType::INTERVAL_YEAR_MONTH ||
+           logicalType == BasicLogicalType::INTERVAL_DAY_TIME || logicalType == BasicLogicalType::INVALID_TYPE;
 }
 
 void LogicalType::buildNameToIdMap()
@@ -226,7 +250,7 @@ void LogicalType::buildNameToIdMap()
         nameToIdMap["BOOLEAN"] = DataTypeId::OMNI_BOOLEAN;
         nameToIdMap["DATE"] = DataTypeId::OMNI_DATE32;
         nameToIdMap["DOUBLE"] = DataTypeId::OMNI_DOUBLE;
-        nameToIdMap["FLOAT"] = DataTypeId::OMNI_INT;
+        nameToIdMap["FLOAT"] = DataTypeId::OMNI_FLOAT;
         nameToIdMap["INT"] = DataTypeId::OMNI_INT;
         nameToIdMap["INTEGER"] = DataTypeId::OMNI_INT;
         nameToIdMap["SMALLINT"] = DataTypeId::OMNI_SHORT;
@@ -274,31 +298,55 @@ BasicLogicalType* BasicLogicalType::TIMESTAMP_WITHOUT_TIME_ZONE = new TimestampW
 BasicLogicalType* BasicLogicalType::TIMESTAMP_WITH_TIME_ZONE = new TimestampWithTimeZoneType(true);
 BasicLogicalType* BasicLogicalType::TIMESTAMP_WITH_LOCAL_TIME_ZONE = new TimestampWithLocalTimeZoneType(true);
 BasicLogicalType* BasicLogicalType::TIMESTAMP = new TimestampWithLocalTimeZoneType(true);
+BasicLogicalType* BasicLogicalType::INTERVAL_YEAR_MONTH =
+    new BasicLogicalType(true, DataTypeId::OMNI_INTERVAL_MONTHS, "INTERVAL_YEAR_MONTH");
+BasicLogicalType* BasicLogicalType::INTERVAL_DAY_TIME =
+    new BasicLogicalType(true, DataTypeId::OMNI_INTERVAL_DAY_TIME, "INTERVAL_DAY_TIME");
 BasicLogicalType* BasicLogicalType::INVALID_TYPE = new BasicLogicalType(true, DataTypeId::OMNI_INVALID, "UNRESOLVED");
 
-BasicLogicalType* BasicLogicalType::getTypeBy(DataTypeId typeId, const nlohmann::json& options)
+LogicalType* BasicLogicalType::getTypeBy(DataTypeId typeId, const nlohmann::json& options)
 {
-    BasicLogicalType* type = nullptr;
-    const bool nullable = options.value("nullable", true);
+    LogicalType* type = nullptr;
+    bool nullable = options.value("nullable", true);
     switch (typeId) {
         case DataTypeId::OMNI_BOOLEAN: {
-            type = nullable ? BasicLogicalType::BOOLEAN : new BasicLogicalType(false, typeId, "BOOLEAN");
+            if (nullable == BasicLogicalType::BOOLEAN->isNullable()) {
+                type = BasicLogicalType::BOOLEAN;
+            } else {
+                type = new BasicLogicalType(nullable, typeId, "BOOLEAN");
+            }
             break;
         }
         case DataTypeId::OMNI_INT: {
-            type = nullable ? BasicLogicalType::INTEGER : new BasicLogicalType(false, typeId, "INTEGER");
+            if (nullable == BasicLogicalType::INTEGER->isNullable()) {
+                type = BasicLogicalType::INTEGER;
+            } else {
+                type = new BasicLogicalType(nullable, typeId, "INT");
+            }
             break;
         }
         case DataTypeId::OMNI_LONG: {
-            type = nullable ? BasicLogicalType::BIGINT : new BasicLogicalType(false, typeId, "BIGINT");
+            if (nullable == BasicLogicalType::BIGINT->isNullable()) {
+                type = BasicLogicalType::BIGINT;
+            } else {
+                type = new BasicLogicalType(nullable, typeId, "BIGINT");
+            }
             break;
         }
         case DataTypeId::OMNI_DOUBLE: {
-            type = nullable ? BasicLogicalType::DOUBLE : new BasicLogicalType(false, typeId, "DOUBLE");
+            if (nullable == BasicLogicalType::DOUBLE->isNullable()) {
+                type = BasicLogicalType::DOUBLE;
+            } else {
+                type = new BasicLogicalType(nullable, typeId, "DOUBLE");
+            }
             break;
         }
         case DataTypeId::OMNI_DATE32: {
-            type = nullable ? BasicLogicalType::DATE : new BasicLogicalType(false, typeId, "DATE");
+            if (nullable == BasicLogicalType::DATE->isNullable()) {
+                type = BasicLogicalType::DATE;
+            } else {
+                type = new BasicLogicalType(nullable, typeId, "DATE");
+            }
             break;
         }
         case DataTypeId::OMNI_CHAR:
@@ -307,9 +355,21 @@ BasicLogicalType* BasicLogicalType::getTypeBy(DataTypeId typeId, const nlohmann:
         case DataTypeId::OMNI_TIMESTAMP:
         case DataTypeId::OMNI_TIMESTAMP_WITHOUT_TIME_ZONE:
         case DataTypeId::OMNI_TIMESTAMP_WITH_TIME_ZONE:
-        case DataTypeId::OMNI_CONTAINER:
-        case DataTypeId::OMNI_TIMESTAMP_WITH_LOCAL_TIME_ZONE: {
-            type = getTypeBy(nullable, typeId, options);
+        case DataTypeId::OMNI_TIMESTAMP_WITH_LOCAL_TIME_ZONE:
+        case DataTypeId::OMNI_DECIMAL64:
+        case DataTypeId::OMNI_DECIMAL128:
+        case DataTypeId::OMNI_INTERVAL_MONTHS:
+        case DataTypeId::OMNI_INTERVAL_DAY_TIME:
+        case DataTypeId::OMNI_CONTAINER: {
+            type = BasicLogicalType::getTypeBy(nullable, typeId, options);
+            break;
+        }
+        case DataTypeId::OMNI_INVALID: {
+            if (nullable == BasicLogicalType::INVALID_TYPE->isNullable()) {
+                type = BasicLogicalType::INVALID_TYPE;
+            } else {
+                type = new BasicLogicalType(nullable, typeId, "UNRESOLVED");
+            }
             break;
         }
         default: THROW_LOGIC_EXCEPTION("Unsupported DataTypeId : " << typeId << " in inputRowType.");
@@ -318,11 +378,10 @@ BasicLogicalType* BasicLogicalType::getTypeBy(DataTypeId typeId, const nlohmann:
     return type;
 }
 
-BasicLogicalType* BasicLogicalType::getTypeBy(
-    std::optional<bool> nullable, DataTypeId typeId, const nlohmann::json& options)
+LogicalType* BasicLogicalType::getTypeBy(std::optional<bool> nullable, DataTypeId typeId, const nlohmann::json& options)
 {
     const bool isNullable = nullable.value_or(true);
-    BasicLogicalType* type = nullptr;
+    LogicalType* type = nullptr;
     switch (typeId) {
         case DataTypeId::OMNI_BOOLEAN: {
             type = new BasicLogicalType(isNullable, DataTypeId::OMNI_BOOLEAN, "BOOLEAN");
@@ -336,14 +395,14 @@ BasicLogicalType* BasicLogicalType::getTypeBy(
             type = new BasicLogicalType(isNullable, DataTypeId::OMNI_LONG, "BIGINT");
             break;
         }
-        case DataTypeId::OMNI_VARCHAR: {
-            int length = options.value("length", std::numeric_limits<int>::max());
-            type = new VarCharType(isNullable, length);
-            break;
-        }
         case DataTypeId::OMNI_CHAR: {
             int length = options.value("length", 1);
             type = new CharType(isNullable, length);
+            break;
+        }
+        case DataTypeId::OMNI_VARCHAR: {
+            int length = options.value("length", std::numeric_limits<int>::max());
+            type = new VarCharType(isNullable, length);
             break;
         }
         case DataTypeId::OMNI_DOUBLE: {
@@ -373,6 +432,26 @@ BasicLogicalType* BasicLogicalType::getTypeBy(
         case DataTypeId::OMNI_TIMESTAMP_WITH_LOCAL_TIME_ZONE: {
             int precision = options.value("precision", 0);
             type = new TimestampWithLocalTimeZoneType(isNullable, precision);
+            break;
+        }
+        case DataTypeId::OMNI_DECIMAL64: {
+            type = new DecimalType(isNullable, options.value("precision", 18), options.value("scale", 0));
+            break;
+        }
+        case DataTypeId::OMNI_DECIMAL128: {
+            type = new DecimalType(isNullable, options.value("precision", 38), options.value("scale", 0));
+            break;
+        }
+        case DataTypeId::OMNI_INTERVAL_MONTHS: {
+            type = new BasicLogicalType(isNullable, typeId, "INTERVAL_MONTHS");
+            break;
+        }
+        case DataTypeId::OMNI_INTERVAL_DAY_TIME: {
+            type = new BasicLogicalType(isNullable, typeId, "INTERVAL_DAY_TIME");
+            break;
+        }
+        case DataTypeId::OMNI_INVALID: {
+            type = new BasicLogicalType(isNullable, typeId, "UNRESOLVED");
             break;
         }
         case DataTypeId::OMNI_CONTAINER: {

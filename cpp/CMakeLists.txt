@@ -185,6 +185,9 @@ include_directories("${OMNIRUNTIME_SRC_DIR}/OmniOperatorJIT/")
 include_directories("${OMNIRUNTIME_SRC_DIR}/OmniOperatorJIT/core")
 include_directories("${OMNIRUNTIME_SRC_DIR}/OmniOperatorJIT/core/src")
 
+# Keep consistent with OmniOperator 2026_930_poc build configuration.
+add_compile_definitions(EXCLUDE_BATCH_FUNCTIONS)
+
 
 OPTION(ENABLE_ORT_1_7 "Enable Using OmniRuntime 1.7.0" OFF)
 

@@ -36,7 +36,7 @@ public:
     static std::shared_ptr<WatermarkStrategy> ForMonotonousTimestamps();
 
     static std::shared_ptr<WatermarkStrategy> ForBoundedOutOfOrderness(
-        int32_t rowtimeFieldIndex, long maxOutOfOrderness);
+        int32_t rowtimeFieldIndex, long maxOutOfOrderness, bool inclusive = false);
 
     static std::shared_ptr<WatermarkStrategy> NoWatermarks();
 };
@@ -51,15 +51,16 @@ public:
 
 class BoundedOutOfOrdernessStrategy : public WatermarkStrategy {
 public:
-    BoundedOutOfOrdernessStrategy(int32_t rowtimeFieldIndex, long maxOutOfOrderness)
+    BoundedOutOfOrdernessStrategy(int32_t rowtimeFieldIndex, long maxOutOfOrderness, bool inclusive = false)
         : rowtimeFieldIndex_(rowtimeFieldIndex),
-          maxOutOfOrderness_(maxOutOfOrderness)
+          maxOutOfOrderness_(maxOutOfOrderness),
+          inclusive_(inclusive)
     {
     }
 
     WatermarkGenerator* CreateWatermarkGenerator() override
     {
-        return new BoundedOutOfOrdernessWatermarks(maxOutOfOrderness_);
+        return new BoundedOutOfOrdernessWatermarks(maxOutOfOrderness_, inclusive_);
     }
 
     TimestampAssigner* CreateTimestampAssigner() override
@@ -70,6 +71,7 @@ public:
 private:
     int32_t rowtimeFieldIndex_ = -1;
     long maxOutOfOrderness_;
+    bool inclusive_;
 };
 
 class MonotonousTimestampsStrategy : public WatermarkStrategy {

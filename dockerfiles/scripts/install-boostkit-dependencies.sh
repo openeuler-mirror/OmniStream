@@ -41,9 +41,9 @@ install_boostkit_kaccjson_1_1_0() {
     echo 'export LD_LIBRARY_PATH=/opt/buildtools/boostkit-kaccjson:$LD_LIBRARY_PATH' >> /etc/profile
 }
 
-install_omnioperator_master() {
+install_omnioperator_2026_930_poc() {
     mkdir -p /opt/buildtools && cd /opt/buildtools
-    git clone https://gitcode.com/openeuler/OmniOperator.git
+    git clone -b 2026_930_poc https://gitcode.com/openeuler/OmniOperator.git
     mv OmniOperator OmniOperatorJIT && cd /opt/buildtools/OmniOperatorJIT
     export OMNI_HOME=/opt/buildtools/OmniOperatorJIT
     bash /opt/buildtools/OmniOperatorJIT/build_scripts/build.sh release:java --exclude-test
@@ -51,9 +51,9 @@ install_omnioperator_master() {
     echo 'export LD_LIBRARY_PATH=/opt/buildtools/OmniOperatorJIT/lib:$LD_LIBRARY_PATH' >> /etc/profile
 }
 
-install_omniadaptor_master() {
+install_omniadaptor_2026_1230_poc() {
     mkdir -p /opt/buildtools && cd /opt/buildtools
-    git clone https://atomgit.com/openeuler/OmniAdaptor.git
+    git clone -b 2026_1230_poc https://atomgit.com/openeuler/OmniAdaptor.git
     cd /opt/buildtools/OmniAdaptor/omnistream/omniop-flink-extension/omni-flink-bundle/
     mvn clean package -DskipTests -Dmaven.wagon.http.ssl.insecure=true -Dmaven.wagon.http.ssl.allowall=true
 }

@@ -9,10 +9,7 @@
  * KIND, EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
  * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
  */
-
 #include <stdexcept>
-#include <chrono>
-#include <iomanip>
 #include <ctime>
 #include <charconv>
 #include "TimestampData.h"
@@ -54,7 +51,8 @@ bool TimestampData::isCompact(int percision)
 
 /**
  * Convert string to milliseconds since Unix Epoch
- * @param str Support formats like "2025-02-07 12:00:00.000" and "1989-03-04 08:00:00"
+ * @param str Support formats like "2025-02-07 12:00:00.000", "1989-03-04 08:00:00",
+ *            "2025-02-07T12:00:00.000" and "1989-03-04T08:00:00" ('T' or space separator)
  * @return
  */
 long TimestampData::stringToEpochMillis(const std::string& str)
@@ -80,10 +78,38 @@ long TimestampData::stringToEpochMillis(const std::string& str)
     const char* datetimeEnd = dotPtr ? dotPtr : end;
 
     std::tm t = {};
-    int parse_count =
-        sscanf(start, "%d-%d-%d %d:%d:%d", &t.tm_year, &t.tm_mon, &t.tm_mday, &t.tm_hour, &t.tm_min, &t.tm_sec);
-    if (parse_count != 6) {
-        THROW_RUNTIME_ERROR("Failed to parse datetime string" + std::string(start, datetimeEnd));
+    int* fields[6] = { &t.tm_year, &t.tm_mon, &t.tm_mday, &t.tm_hour, &t.tm_min, &t.tm_sec };
+    const char* p = start;
+    for (int i = 0; i < 6; ++i) {
+        std::from_chars_result res = std::from_chars(p, datetimeEnd, *fields[i]);
+        if (res.ec != std::errc{}) {
+            THROW_RUNTIME_ERROR("Failed to parse datetime string" + std::string(start, datetimeEnd));
+        }
+        p = res.ptr;
+        if (i == 5) {
+            break;
+        }
+        if (i == 2) {
+            if (p >= datetimeEnd) {
+                THROW_RUNTIME_ERROR("Failed to parse datetime string" + std::string(start, datetimeEnd));
+            }
+            bool gotSep = false;
+            if (*p == 'T' || *p == 't') {
+                ++p;
+                gotSep = true;
+            }
+            const char* before = p;
+            while (p < datetimeEnd && *p == ' ') ++p;
+            if (p == before && !gotSep) {
+                THROW_RUNTIME_ERROR("Failed to parse datetime string" + std::string(start, datetimeEnd));
+            }
+        } else {
+            char delim = (i == 0 || i == 1) ? '-' : ':';
+            if (p >= datetimeEnd || *p != delim) {
+                THROW_RUNTIME_ERROR("Failed to parse datetime string" + std::string(start, datetimeEnd));
+            }
+            ++p;
+        }
     }
     // tm_year starts from 1900, tm_mon starts from 0
     t.tm_year -= 1900;
@@ -120,7 +146,7 @@ long TimestampData::stringToEpochMillis(const std::string& str)
 
 /**
  * Convert time string to milliseconds since start of day
- * @param str Support formats like "12:44:31" and "12:44:31.000"
+ * @param str Support format like "12:44:31". Fractional seconds (e.g. ".500") are silently truncated.
  * @return
  */
 long TimestampData::stringToMillisOfDay(const std::string& str)
@@ -133,50 +159,15 @@ long TimestampData::stringToMillisOfDay(const std::string& str)
         THROW_RUNTIME_ERROR("Empty time string after trimming spaces");
     }
 
-    const char* dotPtr = nullptr;
-    const char* tempPtr = start;
-    // Find the first pointer of '.', and ignore '.' in the end
-    while (tempPtr < end - 1) {
-        if (*tempPtr == '.') {
-            dotPtr = tempPtr;
-            break;
-        }
-        ++tempPtr;
-    }
-
-    const char* timeEnd = dotPtr ? dotPtr : end;
-
     int hour = 0;
     int minute = 0;
     int second = 0;
     int parse_count = sscanf(start, "%d:%d:%d", &hour, &minute, &second);
     if (parse_count != 3) {
-        THROW_RUNTIME_ERROR("Failed to parse time string" + std::string(start, timeEnd));
+        THROW_RUNTIME_ERROR("Failed to parse time string" + std::string(start, end));
     }
 
-    int milliseconds = 0;
-
-    // Calculate milliseconds
-    if (dotPtr != nullptr) {
-        const char* msStart = dotPtr + 1;
-        const char* msEnd = end - msStart > 3 ? msStart + 3 : end;
-        int msInt = 0;
-        std::from_chars_result res = std::from_chars(msStart, msEnd, msInt);
-        if (res.ec != std::errc{}) {
-            THROW_RUNTIME_ERROR("Failed to parse milliseconds: " + std::string(msStart, msEnd));
-        }
-        // Obtain actual milliseconds
-        size_t msDigits = res.ptr - msStart;
-        if (msDigits == 1) {
-            milliseconds = msInt * 100; // .1 → 1 * 100 = 100ms
-        } else if (msDigits == 2) {
-            milliseconds = msInt * 10; // .12 → 12 * 10 = 120ms, .01 -> 1 * 10 = 10ms, .10 -> 10 * 10 = 100ms
-        } else if (msDigits == 3) {
-            milliseconds = msInt; // .120 → 120 = 120ms, .012 -> 12 = 12ms, .001 -> 1 = 1ms
-        }
-    }
-
-    return static_cast<long>(hour * 3600 + minute * 60 + second) * 1000 + milliseconds; // Convert to milliseconds
+    return static_cast<long>(hour * 3600 + minute * 60 + second) * 1000; // Convert to milliseconds
 }
 
 TimestampData TimestampData::fromTimeString(const std::string& str)

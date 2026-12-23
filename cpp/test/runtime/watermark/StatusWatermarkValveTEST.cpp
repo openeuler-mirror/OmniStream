@@ -19,6 +19,21 @@
 #include "runtime/watermark/WatermarkStatus.h"
 #include "core/api/common/eventtime/IndexedCombinedWatermarkStatus.h"
 
+TEST(IndexedCombinedWatermarkStatusTest, AllIdleDoesNotAdvanceToFastestInput)
+{
+    omnistream::IndexedCombinedWatermarkStatus status(2);
+    EXPECT_FALSE(status.UpdateWatermark(0, 100));
+    EXPECT_TRUE(status.UpdateWatermark(1, 10));
+    EXPECT_FALSE(status.UpdateStatus(0, true));
+    EXPECT_FALSE(status.UpdateStatus(1, true));
+    EXPECT_TRUE(status.IsIdle());
+    EXPECT_EQ(status.GetCombinedWatermark(), 10);
+    EXPECT_FALSE(status.UpdateStatus(1, false));
+    EXPECT_FALSE(status.IsIdle());
+    EXPECT_TRUE(status.UpdateWatermark(1, 20));
+    EXPECT_EQ(status.GetCombinedWatermark(), 20);
+}
+
 TEST(IndexedCombinedWatermarkStatusTest, IdleInputIsExcludedAndResumesWithoutWatermarkRegression)
 {
     omnistream::IndexedCombinedWatermarkStatus status(2);

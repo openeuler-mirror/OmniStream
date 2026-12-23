@@ -128,6 +128,7 @@ TypeInformation* TypeInfoFactory::createInternalTypeInfo(const json& rowType)
         string typeName = element["type"];
         const auto typeId = LogicalType::flinkTypeToOmniTypeId(typeName);
         LOG("type Id: " << typeId);
+        // Map "isNull" key to "nullable" for getTypeBy() compatibility
         json options = element;
         if (element.contains("isNull") && !element.contains("nullable")) {
             options["nullable"] = element["isNull"];
@@ -181,13 +182,39 @@ TypeInformation* TypeInfoFactory::createInternalTypeInfoOfRow(const json& fields
     return typeInfo;
 }
 
+omnistream::RowType* TypeInfoFactory::createRowTypeFromFields(const json& fields)
+{
+    if (!fields.is_array()) {
+        THROW_LOGIC_EXCEPTION("fields type is not JSON Array:" + fields.dump(2));
+    }
+    std::vector<omnistream::RowField> rowFields;
+    int fieldIndex = 0;
+    for (const auto& field : fields) {
+        const std::string name = field.value("name", "f" + std::to_string(fieldIndex));
+        const std::string description = field.value("description", "");
+        if (!field.contains("fieldType") || !field.at("fieldType").is_object()) {
+            THROW_LOGIC_EXCEPTION("row field is missing fieldType: " + field.dump(2));
+        }
+        const json& fieldType = field.at("fieldType");
+        if (!fieldType.contains("type") || !fieldType.at("type").is_string()) {
+            THROW_LOGIC_EXCEPTION("row field type is missing 'type': " + fieldType.dump(2));
+        }
+        const std::string type = fieldType.at("type").get<std::string>();
+        const auto typeId = LogicalType::flinkTypeToOmniTypeId(type);
+        LogicalType* logicalType = BasicLogicalType::getTypeBy(typeId, fieldType);
+        rowFields.emplace_back(name, logicalType, description);
+        ++fieldIndex;
+    }
+    return new omnistream::RowType(true, rowFields);
+}
+
 omnistream::RowType* TypeInfoFactory::createRowType(const std::vector<omniruntime::type::DataTypeId>* inputRowType)
 {
     //    auto *typeInfo = new std::vector<RowField>();
     std::vector<omnistream::RowField> typeInfo;
     for (size_t i = 0; i < inputRowType->size(); ++i) {
         std::string columnName = "col" + std::to_string(i);
-        BasicLogicalType* logicalType = BasicLogicalType::getTypeBy(inputRowType->at(i), json::object());
+        LogicalType* logicalType = BasicLogicalType::getTypeBy(inputRowType->at(i), json::object());
         typeInfo.emplace_back(columnName, logicalType);
     }
 
@@ -347,15 +374,19 @@ TypeInformation* TypeInfoFactory::createDataStreamTypeInfo(const json& serialize
         typeInformation = BinaryTypeInfo::of(fields.size(), fields);
     } else if (serializerName == TYPE_NAME_EXTERNAL_SERIALIZER) {
         if (!serializerInfo.contains("valueSerializer")) {
-            INFO_RELEASE(
-                "Error: TypeInfoFactory::createDataStreamTypeInfo missing valueSerializer, serializerName="
-                << serializerName);
+            ERROR_RELEASE(
+                "TypeInfoFactory::createDataStreamTypeInfo missing valueSerializer, serializerName=" << serializerName);
             THROW_RUNTIME_ERROR("ExternalSerializer requires valueSerializer");
         }
         const json serializerAttributes = serializerInfo.value("serializerAttributes", json::object());
         const std::string conversionClass =
             serializerAttributes.value("dataTypeConversionClassName", serializerInfo.value("clazz", ""));
-        auto dataType = std::shared_ptr<LogicalType>(createDataType(serializerInfo["logicalType"]));
+        auto logicalTypeDeleter = [](LogicalType* logicalType) {
+            if (!LogicalType::isSharedLogicalType(logicalType)) {
+                delete logicalType;
+            }
+        };
+        auto dataType = std::shared_ptr<LogicalType>(createDataType(serializerInfo["logicalType"]), logicalTypeDeleter);
         TypeInformation* internalTypeInfo = createDataStreamTypeInfo(serializerInfo["valueSerializer"]);
         try {
             typeInformation = new ExternalTypeInfo(
@@ -364,15 +395,15 @@ TypeInformation* TypeInfoFactory::createDataStreamTypeInfo(const json& serialize
                 serializerAttributes.value("externalIsInternalInput", false),
                 conversionClass);
         } catch (const std::exception& e) {
-            INFO_RELEASE(
-                "Error: TypeInfoFactory::createDataStreamTypeInfo failed to create ExternalTypeInfo, "
+            ERROR_RELEASE(
+                "TypeInfoFactory::createDataStreamTypeInfo failed to create ExternalTypeInfo, "
                 "serializerName="
                 << serializerName << ", conversionClass=" << conversionClass << ", reason=" << e.what());
             internalTypeInfo->putRefCount();
             THROW_RUNTIME_ERROR("Failed to create ExternalTypeInfo: " << e.what());
         } catch (...) {
-            INFO_RELEASE(
-                "Error: TypeInfoFactory::createDataStreamTypeInfo failed to create ExternalTypeInfo, "
+            ERROR_RELEASE(
+                "TypeInfoFactory::createDataStreamTypeInfo failed to create ExternalTypeInfo, "
                 "serializerName="
                 << serializerName << ", conversionClass=" << conversionClass << ", reason=unknown");
             internalTypeInfo->putRefCount();

@@ -11,6 +11,9 @@
  */
 
 #include <gtest/gtest.h>
+#include <map>
+#include "runtime/state/heap/CopyOnWriteStateTable.h"
+#include "runtime/state/HeapKeyedStateBackend.h"
 #include "runtime/state/EmbeddedRocksDBStateBackend.h"
 #include "runtime/state/RocksDBMemoryControllerUtils.h"
 #include <tuple>
@@ -82,7 +85,7 @@ KeyedProcessOperator<RowData*, RowData*, RowData*>* openAppendOnlyTopN(
         backend == "EmbeddedRocksDBStateBackend"
             ? new StreamTaskStateInitializerImpl(new EmbeddedRocksDBStateBackend(*taskInfo), env2)
             : new StreamTaskStateInitializerImpl(env2);
-    TypeSerializer* ser = new BinaryRowDataSerializer(1);
+    TypeSerializer* ser = new BinaryRowDataSerializer(static_cast<int>(rankConfig.at("partitionKey").size()));
     op->initializeState(initializer, ser);
     op->open();
     return op;
@@ -150,7 +153,7 @@ TEST(AppendOnlyTopNFunctionTest, SameSortKeyInOneBatchKeepsAllInserts)
 }
 
 namespace {
-using RankOutputRow = std::tuple<int64_t, bool, int64_t, int64_t, int64_t, int, int64_t>;
+using RankOutputRow = std::tuple<int64_t, bool, int64_t, int64_t, int64_t, int, int64_t, bool>;
 class BoundaryOutput : public BatchOutputTest {
 public:
     std::vector<RankOutputRow> rows;
@@ -164,13 +167,14 @@ public:
             batch->GetVectorCount() > 3 ? reinterpret_cast<omniruntime::vec::Vector<int64_t>*>(batch->Get(3)) : nullptr;
         for (int i = 0; i < batch->GetRowCount(); ++i) {
             rows.emplace_back(
-                key->GetValue(i),
+                key->IsNull(i) ? 0 : key->GetValue(i),
                 sort->IsNull(i),
                 sort->IsNull(i) ? 0 : sort->GetValue(i),
                 value->GetValue(i),
                 rank ? rank->GetValue(i) : 0,
                 static_cast<int>(batch->getRowKind(i)),
-                batch->getTimestamp(i));
+                batch->getTimestamp(i),
+                key->IsNull(i));
         }
         delete batch;
         delete static_cast<StreamRecord*>(record);
@@ -190,6 +194,24 @@ TEST(AppendOnlyTopNMetadataTest, ReuseMetadataAndReleaseAtOperatorClose)
         op->processBatch(new StreamRecord(omnistream::makeLongBatch({0, 0}, {20, 10}, {3, 4})));
         EXPECT_TRUE(output.rows.empty());
         op->processBatch(new StreamRecord(omnistream::makeLongBatch({0, 0, 0}, {40, 25, 35}, {5, 6, 7})));
+        op->close();
+        delete op;
+    }
+}
+
+TEST(AppendOnlyTopNMetadataTest, SharedOutputPreservesEachRowsTimestamp)
+{
+    for (const std::string backend : {"HashMapStateBackend", "EmbeddedRocksDBStateBackend"}) {
+        SCOPED_TRACE(backend);
+        BoundaryOutput output;
+        auto* op = omnistream::openAppendOnlyTopN(omnistream::makeRankConfig(true, true, 2), &output, true, backend, true);
+        auto* batch = omnistream::makeLongBatch({0, 0}, {20, 30}, {1, 2});
+        batch->setTimestamp(0, 1000);
+        batch->setTimestamp(1, 2000);
+        op->processBatch(new StreamRecord(batch));
+        ASSERT_EQ(2u, output.rows.size());
+        EXPECT_EQ(2000, std::get<6>(output.rows[0]));
+        EXPECT_EQ(1000, std::get<6>(output.rows[1]));
         op->close();
         delete op;
     }
@@ -375,5 +397,121 @@ TEST(AppendOnlyTopNMetadataTest, InvalidAndOutOfRangeRankConfigurationIsRejected
         auto config = omnistream::makeRankConfig(true, true, 3);
         config["rankRange"] = range;
         EXPECT_THROW(AppendOnlyTopNFunction<RowData*> function(config), std::exception) << range;
+    }
+}
+
+// Flink AppendOnlyTopN data-state-with-append is MapState<sortKey, List<input row>>.
+// Only sort keys inside the rank range are stored, and equal sort keys share one list.
+TEST(AppendOnlyTopNFunctionTest, DataStateWithAppendMatchesFlinkSortKeyMap)
+{
+    auto rankConfig = omnistream::makeRankConfig(false, false, 10);
+    auto* output = new BatchOutputTest();
+    auto* op = omnistream::openAppendOnlyTopN(rankConfig, output);
+
+    auto* inputVB = omnistream::makeLongBatch({0, 0, 0}, {30, 20, 20}, {300, 200, 201});
+    op->processBatch(new StreamRecord(inputVB));
+    EXPECT_TRUE(true);
+
+    auto* partitionKey = BinaryRowData::createBinaryRowDataWithMem(1);
+    int64_t partitionValue = 0;
+    partitionKey->setLong(0, partitionValue);
+    op->setCurrentKey(partitionKey);
+
+    auto* heap = dynamic_cast<HeapKeyedStateBackend<RowData*>*>(op->getKeyedStateBackend());
+    ASSERT_NE(heap, nullptr);
+    using RankMap = emhash7::HashMap<RowData*, std::vector<RowData*>*>;
+    auto* table = reinterpret_cast<CopyOnWriteStateTable<RowData*, VoidNamespace, RankMap*>*>(
+        heap->getStateTablePtr("data-state-with-append"));
+    auto* entries = table->get(VoidNamespace());
+    ASSERT_NE(entries, nullptr);
+
+    std::map<int64_t, std::vector<int64_t>> payloadBySortKey;
+    for (const auto& entry : *entries) {
+        ASSERT_NE(entry.first, nullptr);
+        ASSERT_FALSE(entry.first->isNullAt(0));
+        ASSERT_NE(entry.second, nullptr);
+        std::vector<int64_t> payloads;
+        for (RowData* row : *entry.second) {
+            ASSERT_NE(row, nullptr);
+            EXPECT_EQ(*row->getLong(1), *entry.first->getLong(0));
+            payloads.push_back(*row->getLong(2));
+        }
+        payloadBySortKey.emplace(*entry.first->getLong(0), payloads);
+    }
+    EXPECT_EQ(payloadBySortKey.size(), 2u);
+    EXPECT_EQ(payloadBySortKey[30], std::vector<int64_t>{300});
+    EXPECT_EQ(payloadBySortKey[20], (std::vector<int64_t>{200, 201}));
+}
+
+TEST(AppendOnlyTopNMetadataTest, CachedAndUncachedChangelogsMatchAcrossBatches)
+{
+    for (const std::string backend : {"HashMapStateBackend", "EmbeddedRocksDBStateBackend"}) {
+        for (bool updateBefore : {false, true}) {
+            SCOPED_TRACE(backend + (updateBefore ? " with updates" : " without updates"));
+            auto config = omnistream::makeRankConfig(true, updateBefore, 3);
+            config["rankRange"] = "rankStart=2, rankEnd=3";
+            BoundaryOutput cachedOutput;
+            BoundaryOutput uncachedOutput;
+            auto* cached = omnistream::openAppendOnlyTopN(config, &cachedOutput, true, backend, true);
+            auto* uncached = omnistream::openAppendOnlyTopN(config, &uncachedOutput, false, backend, false);
+            for (int batchIndex = 0; batchIndex < 40; ++batchIndex) {
+                std::vector<int64_t> keys, sorts, payloads;
+                for (int row = 0; row < 8; ++row) {
+                    keys.push_back((batchIndex * 3 + row) % 5);
+                    sorts.push_back((batchIndex * 7 + row * 11) % 17);
+                    payloads.push_back(batchIndex * 8 + row);
+                }
+                auto makeBatch = [&]() {
+                    auto* batch = omnistream::makeLongBatch(keys, sorts, payloads);
+                    for (int row = 0; row < 8; ++row) {
+                        if ((batchIndex + row) % 7 == 0) {
+                            batch->Get(1)->SetNull(row);
+                        }
+                        if ((batchIndex + row) % 11 == 0) {
+                            batch->Get(0)->SetNull(row);
+                        }
+                        batch->setTimestamp(row, batchIndex * 100 + row);
+                    }
+                    return batch;
+                };
+                cachedOutput.rows.clear();
+                uncachedOutput.rows.clear();
+                cached->processBatch(new StreamRecord(makeBatch()));
+                uncached->processBatch(new StreamRecord(makeBatch()));
+                EXPECT_EQ(cachedOutput.rows, uncachedOutput.rows) << "batch=" << batchIndex;
+            }
+            cached->close();
+            uncached->close();
+            delete cached;
+            delete uncached;
+        }
+    }
+}
+
+TEST(AppendOnlyTopNMetadataTest, StreamingLimitRetainsEmptyKeysAcrossBatchesOnBothBackends)
+{
+    for (const std::string backend : {"HashMapStateBackend", "EmbeddedRocksDBStateBackend"}) {
+        SCOPED_TRACE(backend);
+        auto config = omnistream::makeRankConfig(false, false, 4);
+        config["partitionKey"] = nlohmann::json::array();
+        config["sortFieldIndices"] = nlohmann::json::array();
+        config["sortAscendingOrders"] = nlohmann::json::array();
+        config["sortNullsIsLast"] = nlohmann::json::array();
+        config["rankRange"] = "rankStart=2, rankEnd=4";
+        BoundaryOutput output;
+        auto* op = omnistream::openAppendOnlyTopN(config, &output, true, backend, true);
+        op->processBatch(new StreamRecord(omnistream::makeLongBatch({1, 2}, {90, 80}, {10, 20})));
+        ASSERT_EQ(output.rows.size(), 1u);
+        EXPECT_EQ(std::get<3>(output.rows[0]), 20);
+        output.rows.clear();
+        op->processBatch(new StreamRecord(omnistream::makeLongBatch({3, 4, 5}, {100, 70, 120}, {30, 40, 50})));
+        ASSERT_EQ(output.rows.size(), 2u);
+        EXPECT_EQ(std::get<3>(output.rows[0]), 30);
+        EXPECT_EQ(std::get<3>(output.rows[1]), 40);
+        output.rows.clear();
+        op->processBatch(new StreamRecord(omnistream::makeLongBatch({6}, {200}, {60})));
+        EXPECT_TRUE(output.rows.empty());
+        op->close();
+        delete op;
     }
 }

@@ -23,9 +23,9 @@
 #include "table/data/binary/BinaryRowData.h"
 #include "table/data/vectorbatch/VectorBatch.h"
 
-// 当前计算逻辑仅支持单个 LONG 排序字段降序。
-// 若 AppendOnlyTopN 扩展到多字段或不同类型（包括混合类型）的排序比较，
-// 必须同步适配本 Helper 的排序值表示、比较、分组和状态键读写，否则计算结果会出错。
+// Partitioned Rank keeps compact LONG metadata and lazy row loading. Global
+// SortLimit additionally carries projected sort keys, while sharing the same
+// row references, state write-back and ownership rules.
 template <typename K>
 struct AppendOnlyTopNHelper {
     using RowList = std::vector<RowData*>;
@@ -52,6 +52,7 @@ struct AppendOnlyTopNHelper {
         RowData* stateRow = nullptr;
         int64_t oldRank = 0;
         int64_t timestamp = 0;
+        RowData* sortKey = nullptr;
     };
 
     struct RowListDeleter {
@@ -88,6 +89,7 @@ struct AppendOnlyTopNHelper {
         std::vector<WorkItem> evicted;
         std::vector<LoadedGroup> loadedGroups;
         std::vector<GroupMeta> pending;
+        std::vector<std::unique_ptr<RowData>> inputSortKeys;
     };
 
     struct PartitionKeyHash {
@@ -235,7 +237,8 @@ struct AppendOnlyTopNHelper {
         for (int64_t g = 0; g < static_cast<int64_t>(active.loadedGroups.size()); ++g) {
             const auto& group = active.loadedGroups[g];
             for (int64_t i = 0; i < group.rowCount; ++i) {
-                active.rows.push_back({group.sortNull, group.sortValue, false, -1, g, i, nullptr, rank++, 0});
+                active.rows.push_back({group.sortNull, group.sortValue, false, -1, g, i, nullptr, rank++, 0,
+                    group.sortKey});
             }
         }
     }
@@ -367,14 +370,10 @@ public:
             }
             outputBatch->Append(rankVec);
         }
-        std::vector<int64_t> timestamps(numRows);
-        std::vector<RowKind> kinds(numRows);
         for (int i = 0; i < numRows; ++i) {
-            timestamps[i] = outputs[i].timestamp;
-            kinds[i] = outputs[i].kind;
+            outputBatch->setTimestamp(i, outputs[i].timestamp);
+            outputBatch->setRowKind(i, outputs[i].kind);
         }
-        outputBatch->setTimestamps(0, timestamps.data(), numRows);
-        outputBatch->setRowKinds(0, kinds.data(), numRows);
         return outputBatch;
     }
 
@@ -419,18 +418,22 @@ private:
         const int numRows = static_cast<int>(outputs.size());
         switch (type) {
             case omniruntime::type::DataTypeId::OMNI_LONG:
+            case omniruntime::type::DataTypeId::OMNI_TIME_WITHOUT_TIME_ZONE:
+            case omniruntime::type::DataTypeId::OMNI_TIMESTAMP_WITH_TIME_ZONE:
             case omniruntime::type::DataTypeId::OMNI_TIMESTAMP_WITHOUT_TIME_ZONE:
             case omniruntime::type::DataTypeId::OMNI_TIMESTAMP_WITH_LOCAL_TIME_ZONE:
             case omniruntime::type::DataTypeId::OMNI_TIMESTAMP:
                 return copyFixedColumn<int64_t>(
                     col, outputs, numRows, [](RowData* row, int index) { return *row->getLong(index); });
             case omniruntime::type::DataTypeId::OMNI_INT:
+            case omniruntime::type::DataTypeId::OMNI_DATE32:
                 return copyFixedColumn<int32_t>(
                     col, outputs, numRows, [](RowData* row, int index) { return *row->getInt(index); });
             case omniruntime::type::DataTypeId::OMNI_BOOLEAN:
                 return copyFixedColumn<bool>(
                     col, outputs, numRows, [](RowData* row, int index) { return *row->getBool(index); });
-            case omniruntime::type::DataTypeId::OMNI_VARCHAR: return copyVarcharColumn(col, outputs, numRows);
+            case omniruntime::type::DataTypeId::OMNI_CHAR:
+            case omniruntime::type::DataTypeId::OMNI_VARCHAR: return copyVarcharColumn(col, type, outputs, numRows);
             default: throw std::runtime_error("Unsupported column type in AppendOnlyTopNFunction");
         }
     }
@@ -443,11 +446,11 @@ private:
         auto* vector = new omniruntime::vec::Vector<T>(numRows);
         for (int i = 0; i < numRows; ++i) {
             if (outputs[i].batch != nullptr) {
-                auto* src = reinterpret_cast<omniruntime::vec::Vector<T>*>(outputs[i].batch->Get(col));
+                auto* src = outputs[i].batch->Get(col);
                 if (src->IsNull(outputs[i].batchRow)) {
                     vector->SetNull(i);
                 } else {
-                    vector->SetValue(i, src->GetValue(outputs[i].batchRow));
+                    vector->SetValue(i, omniruntime::vec::VectorHelper::GetValueFromVector<T>(src, outputs[i].batchRow));
                 }
             } else if (outputs[i].stateRow->isNullAt(col)) {
                 vector->SetNull(i);
@@ -460,19 +463,20 @@ private:
 
     // 复制 varchar 列，并将状态字符串转为输出向量值。
     static omniruntime::vec::BaseVector* copyVarcharColumn(
-        int col, const std::vector<AppendOnlyTopNOutputRow>& outputs, int numRows)
+        int col, omniruntime::type::DataTypeId type, const std::vector<AppendOnlyTopNOutputRow>& outputs, int numRows)
     {
         using VarcharVector = omniruntime::vec::Vector<omniruntime::vec::LargeStringContainer<std::string_view>>;
-        auto* vector = new VarcharVector(numRows);
+        auto* vector = new VarcharVector(numRows, omniruntime::vec::INITIAL_STRING_SIZE, type);
         for (int i = 0; i < numRows; ++i) {
             std::string value;
             bool isNull = false;
             if (outputs[i].batch != nullptr) {
-                auto* src = reinterpret_cast<VarcharVector*>(outputs[i].batch->Get(col));
+                auto* src = outputs[i].batch->Get(col);
                 if (src->IsNull(outputs[i].batchRow)) {
                     isNull = true;
                 } else {
-                    value = std::string(src->GetValue(outputs[i].batchRow));
+                    value = std::string(omniruntime::vec::VectorHelper::GetFlatValue<omniruntime::type::DataTypeId::OMNI_VARCHAR>(
+                        src, outputs[i].batchRow));
                 }
             } else if (outputs[i].stateRow->isNullAt(col)) {
                 isNull = true;

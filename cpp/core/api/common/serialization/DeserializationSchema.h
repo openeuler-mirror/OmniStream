@@ -77,7 +77,8 @@ public:
                     vectorBatch->Append(vec);
                     break;
                 }
-                case (omniruntime::type::DataTypeId::OMNI_INT): {
+                case (omniruntime::type::DataTypeId::OMNI_INT):
+                case (omniruntime::type::DataTypeId::OMNI_DATE32): {
                     auto vec = new omniruntime::vec::Vector<int32_t>(size);
                     vectorBatch->Append(vec);
                     break;
@@ -91,10 +92,26 @@ public:
                     vectorBatch->Append(vec);
                     break;
                 }
+                case (omniruntime::type::DataTypeId::OMNI_DOUBLE): {
+                    auto vec = new omniruntime::vec::Vector<double>(size);
+                    vectorBatch->Append(vec);
+                    break;
+                }
                 case (omniruntime::type::DataTypeId::OMNI_CHAR):
                 case (omniruntime::type::DataTypeId::OMNI_VARCHAR): {
                     auto vec =
                         new omniruntime::vec::Vector<omniruntime::vec::LargeStringContainer<std::string_view>>(size);
+                    vectorBatch->Append(vec);
+                    break;
+                }
+                case (omniruntime::type::DataTypeId::OMNI_DECIMAL64): {
+                    auto vec = new omniruntime::vec::Vector<long>(size, omniruntime::type::DataTypeId::OMNI_DECIMAL64);
+                    vectorBatch->Append(vec);
+                    break;
+                }
+                case (omniruntime::type::DataTypeId::OMNI_DECIMAL128): {
+                    auto vec =
+                        new omniruntime::vec::Vector<Decimal128>(size, omniruntime::type::DataTypeId::OMNI_DECIMAL128);
                     vectorBatch->Append(vec);
                     break;
                 }

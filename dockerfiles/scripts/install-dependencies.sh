@@ -46,8 +46,8 @@ readonly -a supported_libs=(
 readonly -a supported_boostkit_libs=(
     boostkit-ksl-2.5.1
     boostkit-kaccjson-1.1.0
-    omniadaptor-master
-    omnioperator-master
+    omniadaptor-2026_1230_poc
+    omnioperator-2026_930_poc
 )
 
 # OmniOperator（Adaptor）特有依赖，函数在 install_operator_dependencies.sh
@@ -270,7 +270,7 @@ install_rapidjson_master() {
 }
 
 install_librdkafka_2_6_1() {
-    local librdkafka_patch_url="https://raw.gitcode.com/openeuler/OmniStream/raw/master/cpp/connector/kafka/omni_kafka_opt.patch"
+    local librdkafka_patch_url="https://raw.gitcode.com/openeuler/OmniStream/raw/2026_1230_poc/cpp/connector/kafka/omni_kafka_opt.patch"
     local librdkafka_patch_file="$(mktemp)"
     trap "rm -f -- '${librdkafka_patch_file}'" EXIT
     wget --no-check-certificate -O "${librdkafka_patch_file}" "${librdkafka_patch_url}"

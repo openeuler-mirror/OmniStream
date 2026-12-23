@@ -46,7 +46,7 @@ public:
     int selectRowChannel(omnistream::VectorBatch* record, int rowIndex) override
     {
         K key;
-        bool enableKeyReuse = true;
+        const bool enableKeyReuse = keySelector->canReuseKey() && !keySelector->isAnyKeyNull(record, rowIndex);
         try {
             key = keySelector->getKey(record, rowIndex, enableKeyReuse);
         } catch (const std::exception& e) {
@@ -54,9 +54,8 @@ public:
         }
         auto assignment =
             KeyGroupRangeAssignment<K>::assignKeyToParallelOperator(key, maxParallelism, this->numberOfChannels);
-        // Only delete if memory reuse is NOT enabled or is enabled but NOT possible
         if constexpr (std::is_pointer_v<K>) {
-            if (!enableKeyReuse || (enableKeyReuse && !(keySelector->canReuseKey()))) {
+            if (!enableKeyReuse) {
                 delete key;
             }
         }

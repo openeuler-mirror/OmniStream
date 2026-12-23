@@ -27,9 +27,9 @@ on:
   workflow_dispatch:
     inputs:
       OmniStream_branch:
-        description: '检出构建脚本所在的 OmniStream 分支，默认 master'
+        description: '检出构建脚本所在的 OmniStream 分支，默认 2026_1230_poc'
         required: true
-        default: 'master'
+        default: '2026_1230_poc'
         type: string
       docker_img:
         required: true

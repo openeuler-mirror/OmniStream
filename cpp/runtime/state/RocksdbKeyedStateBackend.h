@@ -41,7 +41,10 @@
 #include "RegisteredKeyValueStateBackendMetaInfo.h"
 #include "runtime/metrics/groups/OperatorStateMetricGroup.h"
 #include "table/data/RowData.h"
+#include "table/typeutils/SortedMapValue.h"
+#include "table/typeutils/RowDataIntPairSerializer.h"
 #include "table/runtime/operators/window/TimeWindow.h"
+#include "table/runtime/operators/join/interval/IntervalJoinCache.h"
 #include "RocksDBConfigurableOptions.h"
 
 #include "rocksdb/db.h"
@@ -90,6 +93,7 @@ public:
             group->ClearDataSizeSuppliers();
         }
         RocksdbKeyedStateBackend<K>::dispose();
+        this->keySerializer = nullptr;
     };
 
     RocksdbKeyedStateBackend(
@@ -214,8 +218,22 @@ public:
                     } else if (keyId == BackendDataType::BIGINT_BK && valueId == BackendDataType::BIGINT_BK) {
                         delete reinterpret_cast<RocksdbMapStateTable<K, VoidNamespace, int64_t, int64_t>*>(
                             stateTablePtr);
+                    } else if (keyId == BackendDataType::BIGINT_BK && valueId == BackendDataType::ROW_BK) {
+                        delete reinterpret_cast<RocksdbMapStateTable<K, VoidNamespace, int64_t, RowData*>*>(
+                            stateTablePtr);
                     } else if (keyId == BackendDataType::VARCHAR_BK && valueId == BackendDataType::INT_BK) {
                         delete reinterpret_cast<RocksdbMapStateTable<K, VoidNamespace, std::string, int32_t>*>(
+                            stateTablePtr);
+                    } else if (keyId == BackendDataType::VARCHAR_BK && valueId == BackendDataType::EXTERNAL_BIGINT_BK) {
+                        delete reinterpret_cast<RocksdbMapStateTable<K, VoidNamespace, std::u32string, int64_t>*>(
+                            stateTablePtr);
+                    } else if (keyId == BackendDataType::VARCHAR_BK && valueId == BackendDataType::VARCHAR_BK) {
+                        // JSON_OBJECTAGG: MapView<VoidNamespace, std::string, std::string>.
+                        delete reinterpret_cast<RocksdbMapStateTable<K, VoidNamespace, std::string, std::string>*>(
+                            stateTablePtr);
+                    } else if (keyId == BackendDataType::BIGINT_BK && valueId == BackendDataType::VARCHAR_BK) {
+                        // JSON_ARRAYAGG: MapView<VoidNamespace, long, std::string>.
+                        delete reinterpret_cast<RocksdbMapStateTable<K, VoidNamespace, int64_t, std::string>*>(
                             stateTablePtr);
                     } else if (keyId == BackendDataType::ROW_BK && valueId == BackendDataType::INT_BK) {
                         delete reinterpret_cast<RocksdbMapStateTable<K, VoidNamespace, RowData*, int32_t>*>(
@@ -236,9 +254,22 @@ public:
                             VoidNamespace,
                             std::shared_ptr<RowData>,
                             std::tuple<int32_t, int32_t>>*>(stateTablePtr);
+                    } else if (keyId == BackendDataType::BIGINT_BK && valueId == BackendDataType::ROW_LIST_BK) {
+                        delete reinterpret_cast<
+                            RocksdbMapStateTable<K, VoidNamespace, int64_t, std::vector<RowData*>*>*>(stateTablePtr);
                     } else if (keyId == BackendDataType::ROW_BK && valueId == BackendDataType::ROW_LIST_BK) {
                         delete reinterpret_cast<
                             RocksdbMapStateTable<K, VoidNamespace, RowData*, std::vector<RowData*>*>*>(stateTablePtr);
+                    } else if (keyId == BackendDataType::ROW_BK && valueId == BackendDataType::ROW_INT_PAIR_BK) {
+                        delete reinterpret_cast<RocksdbMapStateTable<K, VoidNamespace, RowData*, RowDataIntPair*>*>(
+                            stateTablePtr);
+                    } else if (
+                        keyId == BackendDataType::BIGINT_BK && valueId == BackendDataType::INTERVAL_JOIN_CACHE_BK) {
+                        delete reinterpret_cast<RocksdbMapStateTable<
+                            K,
+                            VoidNamespace,
+                            int64_t,
+                            std::shared_ptr<IntervalJoinCache>>*>(stateTablePtr);
                     } else if (
                         (keyId == BackendDataType::VARCHAR_BK && valueId == BackendDataType::BIGINT_BK) ||
                         (keyId == BackendDataType::OBJECT_BK && valueId == BackendDataType::POJO_BK) ||
@@ -273,8 +304,16 @@ public:
                         delete reinterpret_cast<RocksdbStateTable<K, VoidNamespace, int64_t>*>(stateTablePtr);
                     } else if (dataId == BackendDataType::OBJECT_BK || dataId == BackendDataType::POJO_BK) {
                         delete reinterpret_cast<RocksdbStateTable<K, VoidNamespace, Object*>*>(stateTablePtr);
+                    } else if (dataId == BackendDataType::ROW_LIST_BK) {
+                        delete reinterpret_cast<RocksdbStateTable<K, VoidNamespace, std::vector<RowData*>*>*>(
+                            stateTablePtr);
                     } else if (dataId == BackendDataType::EXTERNAL_BIGINT_BK) {
                         delete reinterpret_cast<RocksdbStateTable<K, VoidNamespace, int64_t>*>(stateTablePtr);
+                    } else if (dataId == BackendDataType::SORTED_MAP_BK) {
+                        delete reinterpret_cast<RocksdbStateTable<K, VoidNamespace, SortedMapValue*>*>(stateTablePtr);
+                    } else if (dataId == BackendDataType::SET_LONG) {
+                        delete reinterpret_cast<RocksdbStateTable<K, VoidNamespace, std::vector<long>*>*>(
+                            stateTablePtr);
                     } else {
                         GErrorLog("Unhandled VALUE state type in dispose: dataId=" + std::to_string((int)dataId));
                     }
@@ -501,6 +540,13 @@ void RocksdbKeyedStateBackend<K>::flushFalconCacheBeforeCheckpoint()
                 state->stateCache->flush();
                 state->stateCache->clearAll();
             }
+        } else if (dataId == BackendDataType::ROW_LIST_BK) {
+            // ValueState<List<RowData>> (e.g. SinkUpsertMaterializer "values")
+            auto* state = reinterpret_cast<RocksdbValueState<K, VoidNamespace, std::vector<RowData*>*>*>(entry.second);
+            if (state != nullptr && state->stateCache != nullptr) {
+                state->stateCache->flush();
+                state->stateCache->clearAll();
+            }
         } else {
             NOT_IMPL_EXCEPTION;
         }
@@ -534,6 +580,14 @@ uintptr_t RocksdbKeyedStateBackend<K>::GetMapState(TypeSerializer* namespaceSeri
 
     // Currently only StreamingJoinOperator with BinaryRow uses MapState. It's namespace is VoidNamespace
     if (namespaceSerializer->getBackendId() != BackendDataType::VOID_NAMESPACE_BK) {
+        // Window rank: MapState<RowData sortKey, List<RowData>> partitioned by the
+        // window-end namespace (LongSerializer), mirroring Flink's
+        // WindowMapState<Long, List<RowData>> in WindowRankProcessor.
+        if (namespaceSerializer->getBackendId() == BackendDataType::BIGINT_BK && keyId == BackendDataType::ROW_BK &&
+            valueId == BackendDataType::ROW_LIST_BK) {
+            return (uintptr_t)createOrUpdateInternalMapState<int64_t, RowData*, std::vector<RowData*>*>(
+                namespaceSerializer, stateDesc);
+        }
         NOT_IMPL_EXCEPTION;
     }
     // <N, UK, UV>
@@ -543,8 +597,22 @@ uintptr_t RocksdbKeyedStateBackend<K>::GetMapState(TypeSerializer* namespaceSeri
     } else if (keyId == BackendDataType::BIGINT_BK && valueId == BackendDataType::BIGINT_BK) {
         return (uintptr_t)createOrUpdateInternalMapState<VoidNamespace, int64_t, int64_t>(
             namespaceSerializer, stateDesc);
+    } else if (keyId == BackendDataType::BIGINT_BK && valueId == BackendDataType::ROW_BK) {
+        return (uintptr_t)createOrUpdateInternalMapState<VoidNamespace, int64_t, RowData*>(
+            namespaceSerializer, stateDesc);
     } else if (keyId == BackendDataType::VARCHAR_BK && valueId == BackendDataType::INT_BK) {
         return (uintptr_t)createOrUpdateInternalMapState<VoidNamespace, std::string, int32_t>(
+            namespaceSerializer, stateDesc);
+    } else if (keyId == BackendDataType::VARCHAR_BK && valueId == BackendDataType::EXTERNAL_BIGINT_BK) {
+        return (uintptr_t)createOrUpdateInternalMapState<VoidNamespace, std::u32string, int64_t>(
+            namespaceSerializer, stateDesc);
+    } else if (keyId == BackendDataType::VARCHAR_BK && valueId == BackendDataType::VARCHAR_BK) {
+        // JSON_OBJECTAGG: MapView<VoidNamespace, std::string, std::string> (key -> value JSON text).
+        return (uintptr_t)createOrUpdateInternalMapState<VoidNamespace, std::string, std::string>(
+            namespaceSerializer, stateDesc);
+    } else if (keyId == BackendDataType::BIGINT_BK && valueId == BackendDataType::VARCHAR_BK) {
+        // JSON_ARRAYAGG: MapView<VoidNamespace, long, std::string> (insertion index -> element JSON text).
+        return (uintptr_t)createOrUpdateInternalMapState<VoidNamespace, int64_t, std::string>(
             namespaceSerializer, stateDesc);
     } else if (keyId == BackendDataType::ROW_BK && valueId == BackendDataType::INT_BK) {
         return (uintptr_t)createOrUpdateInternalMapState<VoidNamespace, RowData*, int32_t>(
@@ -562,8 +630,18 @@ uintptr_t RocksdbKeyedStateBackend<K>::GetMapState(TypeSerializer* namespaceSeri
     } else if (keyId == BackendDataType::TIME_WINDOW_BK && valueId == BackendDataType::TIME_WINDOW_BK) {
         return (uintptr_t)createOrUpdateInternalMapState<VoidNamespace, TimeWindow, TimeWindow>(
             namespaceSerializer, stateDesc);
+    } else if (keyId == BackendDataType::BIGINT_BK && valueId == BackendDataType::ROW_LIST_BK) {
+        return (uintptr_t)createOrUpdateInternalMapState<VoidNamespace, int64_t, std::vector<RowData*>*>(
+            namespaceSerializer, stateDesc);
     } else if (keyId == BackendDataType::ROW_BK && valueId == BackendDataType::ROW_LIST_BK) {
         return (uintptr_t)createOrUpdateInternalMapState<VoidNamespace, RowData*, std::vector<RowData*>*>(
+            namespaceSerializer, stateDesc);
+    } else if (keyId == BackendDataType::ROW_BK && valueId == BackendDataType::ROW_INT_PAIR_BK) {
+        // UpdatableTopNFunction's "data-state-with-update": MapState<rowKey, RowDataIntPair>.
+        return (uintptr_t)createOrUpdateInternalMapState<VoidNamespace, RowData*, RowDataIntPair*>(
+            namespaceSerializer, stateDesc);
+    } else if (keyId == BackendDataType::BIGINT_BK && valueId == BackendDataType::INTERVAL_JOIN_CACHE_BK) {
+        return (uintptr_t)createOrUpdateInternalMapState<VoidNamespace, int64_t, std::shared_ptr<IntervalJoinCache>>(
             namespaceSerializer, stateDesc);
     } else if (keyId == BackendDataType::VARCHAR_BK && valueId == BackendDataType::BIGINT_BK) {
         return (uintptr_t)createOrUpdateInternalMapState<VoidNamespace, Object*, Object*>(
@@ -601,6 +679,13 @@ uintptr_t RocksdbKeyedStateBackend<K>::GetValueState(TypeSerializer* namespaceSe
         return (uintptr_t)createOrUpdateInternalValueState<VoidNamespace, Object*>(namespaceSerializer, stateDesc);
     } else if (dataId == BackendDataType::SET_LONG) {
         return (uintptr_t)createOrUpdateInternalValueState<VoidNamespace, std::vector<long>*>(
+            namespaceSerializer, stateDesc);
+    } else if (dataId == BackendDataType::ROW_LIST_BK) {
+        // ValueState<List<RowData>> (e.g. SinkUpsertMaterializer "values")
+        return (uintptr_t)createOrUpdateInternalValueState<VoidNamespace, std::vector<RowData*>*>(
+            namespaceSerializer, stateDesc);
+    } else if (dataId == BackendDataType::SORTED_MAP_BK) {
+        return (uintptr_t)createOrUpdateInternalValueState<VoidNamespace, SortedMapValue*>(
             namespaceSerializer, stateDesc);
     } else if (dataId == BackendDataType::EXTERNAL_BIGINT_BK) {
         return (uintptr_t)createOrUpdateInternalValueState<VoidNamespace, int64_t>(namespaceSerializer, stateDesc);

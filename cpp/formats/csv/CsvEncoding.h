@@ -58,7 +58,7 @@ struct CsvFormatOptions {
 };
 
 // Append one field applying Jackson 2.12.4 loose quoting: quote when the value
-// exceeds 24 bytes, contains a byte below max(separator, quote, '\n') + 1, or
+// exceeds 24 UTF-16 code units, contains a byte below max(separator, quote, '\n') + 1, or
 // contains the control-escape char; inside quotes the quote and the configured
 // escape char are doubled. Used for strings, decimals and temporal text; typed
 // number/boolean values go through appendRawField instead.
@@ -73,12 +73,16 @@ inline void appendQuotedField(std::string& out, const std::string& value, const 
     unsigned char quoteEscape = quote; // ESCAPE_QUOTE_CHAR_WITH_ESCAPE_CHAR defaults to false.
 
     bool needQuote = false;
-    if (value.size() > 24) {
-        needQuote = true;
-    } else {
-        for (char c : value) {
-            unsigned char uc = static_cast<unsigned char>(c);
-            if (uc < minSafe || uc == quoteEscape || uc == controlEscape) {
+    size_t utf16Length = 0;
+    for (unsigned char byte : value) {
+        if (byte < minSafe || byte == quoteEscape || byte == controlEscape) {
+            needQuote = true;
+            break;
+        }
+        if ((byte & 0xC0) != 0x80) {
+            // The input is UTF-8. A four-byte sequence represents a surrogate pair in Java.
+            utf16Length += byte >= 0xF0 ? 2 : 1;
+            if (utf16Length > 24) {
                 needQuote = true;
                 break;
             }
@@ -184,9 +188,12 @@ inline std::string formatTimestamp(int64_t millis, int32_t precision)
         THROW_RUNTIME_ERROR("CSV timestamp out of representable range: millis=" << millis);
     }
     char buffer[32];
-    size_t len = strftime(buffer, sizeof(buffer), "%Y-%m-%d %H:%M:%S", tmp);
-    if (len == 0) {
-        THROW_RUNTIME_ERROR("CSV timestamp strftime failed for millis=" << millis);
+    const int year = tmp->tm_year + 1900;
+    const char* sign = year < 0 ? "-" : (year > 9999 ? "+" : "");
+    int len = snprintf(buffer, sizeof(buffer), "%s%04d-%02d-%02d %02d:%02d:%02d",
+        sign, year < 0 ? -year : year, tmp->tm_mon + 1, tmp->tm_mday, tmp->tm_hour, tmp->tm_min, tmp->tm_sec);
+    if (len < 0 || static_cast<size_t>(len) >= sizeof(buffer)) {
+        THROW_RUNTIME_ERROR("CSV timestamp format failed for millis=" << millis);
     }
     std::string out(buffer, len);
 

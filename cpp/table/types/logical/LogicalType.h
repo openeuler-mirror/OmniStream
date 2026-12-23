@@ -19,6 +19,7 @@
 #include <utility>
 #include <unordered_map>
 #include <string>
+#include <utility>
 #include "OmniOperatorJIT/core/src/type/data_type.h"
 #include <nlohmann/json.hpp>
 #include "core/include/common.h"
@@ -45,6 +46,8 @@ public:
     static omniruntime::type::DataTypeId flinkTypeToOmniTypeId(const std::string& flinkType);
 
     static LogicalType* flinkTypeToOmniType(const std::string& flinkType);
+
+    static std::pair<int32_t, int32_t> parseDecimalPrecisionScale(const std::string& flinkType);
 
     static bool isSharedLogicalType(const LogicalType* logicalType);
 
@@ -110,11 +113,13 @@ public:
     static BasicLogicalType* TIMESTAMP_WITH_TIME_ZONE;
     static BasicLogicalType* TIMESTAMP_WITH_LOCAL_TIME_ZONE;
     static BasicLogicalType* TIMESTAMP;
+    static BasicLogicalType* INTERVAL_YEAR_MONTH;
+    static BasicLogicalType* INTERVAL_DAY_TIME;
     static BasicLogicalType* INVALID_TYPE;
 
-    static BasicLogicalType* getTypeBy(omniruntime::type::DataTypeId typeId, const nlohmann::json& options);
+    static LogicalType* getTypeBy(omniruntime::type::DataTypeId typeId, const nlohmann::json& options);
 
-    static BasicLogicalType* getTypeBy(
+    static LogicalType* getTypeBy(
         std::optional<bool> nullable, omniruntime::type::DataTypeId typeId, const nlohmann::json& options);
 
 private:

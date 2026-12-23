@@ -55,7 +55,7 @@ RUN bash /root/scripts/install-dependencies.sh --install rapidjson-master
 RUN bash /root/scripts/install-dependencies.sh --install librdkafka-2.6.1
 RUN bash /root/scripts/install-dependencies.sh --install bisheng-jdk-17.0.18
 RUN bash /root/scripts/install-dependencies.sh --setup maven
-RUN bash /root/scripts/install-dependencies.sh --install omnioperator-master
+RUN bash /root/scripts/install-dependencies.sh --install omnioperator-2026_930_poc
 
 # Recommended ports to expose: 22 SSH; 8081 Flink UI; 5005/5006 JVM remote debugging.
 EXPOSE 22 8081 5005 5006

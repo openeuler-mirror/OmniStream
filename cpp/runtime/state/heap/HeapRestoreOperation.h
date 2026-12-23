@@ -12,6 +12,7 @@
 
 #pragma once
 
+#include "table/typeutils/RowDataIntPairSerializer.h"
 #include <memory>
 #include <set>
 #include <vector>
@@ -257,7 +258,7 @@ private:
      *
      * Mirrors HeapKeyedStateBackendBuilder::addMapEntryToStateTable().
      */
-    template <typename UK, typename UV>
+    template <typename UK, typename UV, typename N = VoidNamespace>
     static void addMapEntryToStateTable(
         HeapKeyedStateBackend<K>* backend,
         const RestoreStateInfo& info,
@@ -269,7 +270,7 @@ private:
         DataInputDeserializer& keyInput,
         DataInputDeserializer& valInput)
     {
-        auto* table = reinterpret_cast<CopyOnWriteStateTable<K, VoidNamespace, emhash7::HashMap<UK, UV>*>*>(
+        auto* table = reinterpret_cast<CopyOnWriteStateTable<K, N, emhash7::HashMap<UK, UV>*>*>(
             backend->getStateTablePtr(info.stateDesc->getName()));
         if (table == nullptr) {
             return;
@@ -332,11 +333,11 @@ private:
         }
 
         // Add to existing or new HashMap
-        auto* kvMap = table->get(*static_cast<K*>(rawKey), keyGroupId, *static_cast<VoidNamespace*>(rawNs));
+        auto* kvMap = table->get(*static_cast<K*>(rawKey), keyGroupId, *static_cast<N*>(rawNs));
         if (kvMap == nullptr) {
             kvMap = new emhash7::HashMap<UK, UV>();
             (*kvMap)[uk] = uv;
-            table->put(*static_cast<K*>(rawKey), keyGroupId, *static_cast<VoidNamespace*>(rawNs), kvMap);
+            table->put(*static_cast<K*>(rawKey), keyGroupId, *static_cast<N*>(rawNs), kvMap);
         } else {
             (*kvMap)[uk] = uv;
         }
@@ -481,6 +482,17 @@ private:
                     static_cast<RowData*>(rawVal)->copy());
                 delete static_cast<K*>(rawKey);
                 delete static_cast<VoidNamespace*>(rawNs);
+            } else if (dataId == BackendDataType::ROW_LIST_BK) {
+                void* rawVal = info.valueSerializer->deserialize(valInput);
+                auto* table =
+                    reinterpret_cast<CopyOnWriteStateTable<K, VoidNamespace, std::vector<RowData*>*>*>(stateTablePtr);
+                table->put(
+                    *static_cast<K*>(rawKey),
+                    keyGroupId,
+                    *static_cast<VoidNamespace*>(rawNs),
+                    static_cast<std::vector<RowData*>*>(rawVal));
+                delete static_cast<K*>(rawKey);
+                delete static_cast<VoidNamespace*>(rawNs);
             } else if (dataId == BackendDataType::SET_LONG) {
                 void* rawVal = info.valueSerializer->deserialize(valInput);
                 auto* table =
@@ -574,8 +586,23 @@ private:
                 (mapKeyId == BackendDataType::EXTERNAL_BIGINT_BK && mapValId == BackendDataType::EXTERNAL_BIGINT_BK)) {
                 addMapEntryToStateTable<int64_t, int64_t>(
                     backend, info, keyGroupId, rawKey, rawNs, mapKeySer, mapValSer, keyInput, valInput);
+            } else if (mapKeyId == BackendDataType::VARCHAR_BK && mapValId == BackendDataType::EXTERNAL_BIGINT_BK) {
+                addMapEntryToStateTable<std::u32string, int64_t>(
+                    backend, info, keyGroupId, rawKey, rawNs, mapKeySer, mapValSer, keyInput, valInput);
             } else if (mapKeyId == BackendDataType::VARCHAR_BK && mapValId == BackendDataType::INT_BK) {
                 addMapEntryToStateTable<std::string, int>(
+                    backend, info, keyGroupId, rawKey, rawNs, mapKeySer, mapValSer, keyInput, valInput);
+            } else if (mapKeyId == BackendDataType::VARCHAR_BK && mapValId == BackendDataType::VARCHAR_BK) {
+                addMapEntryToStateTable<std::string, std::string>(
+                    backend, info, keyGroupId, rawKey, rawNs, mapKeySer, mapValSer, keyInput, valInput);
+            } else if (mapKeyId == BackendDataType::BIGINT_BK && mapValId == BackendDataType::ROW_BK) {
+                addMapEntryToStateTable<int64_t, RowData*>(
+                    backend, info, keyGroupId, rawKey, rawNs, mapKeySer, mapValSer, keyInput, valInput);
+            } else if (mapKeyId == BackendDataType::BIGINT_BK && mapValId == BackendDataType::ROW_LIST_BK) {
+                addMapEntryToStateTable<int64_t, std::vector<RowData*>*>(
+                    backend, info, keyGroupId, rawKey, rawNs, mapKeySer, mapValSer, keyInput, valInput);
+            } else if (mapKeyId == BackendDataType::BIGINT_BK && mapValId == BackendDataType::VARCHAR_BK) {
+                addMapEntryToStateTable<int64_t, std::string>(
                     backend, info, keyGroupId, rawKey, rawNs, mapKeySer, mapValSer, keyInput, valInput);
             } else if (
                 (mapKeyId == BackendDataType::OBJECT_BK || mapKeyId == BackendDataType::POJO_BK) &&
@@ -598,7 +625,17 @@ private:
                 addMapEntryToStateTable<TimeWindow, TimeWindow>(
                     backend, info, keyGroupId, rawKey, rawNs, mapKeySer, mapValSer, keyInput, valInput);
             } else if (mapKeyId == BackendDataType::ROW_BK && mapValId == BackendDataType::ROW_LIST_BK) {
+                if (nsBackendId == BackendDataType::BIGINT_BK) {
+                    addMapEntryToStateTable<RowData*, std::vector<RowData*>*, int64_t>(
+                        backend, info, keyGroupId, rawKey, rawNs, mapKeySer, mapValSer, keyInput, valInput);
+                    delete static_cast<K*>(rawKey);
+                    delete static_cast<int64_t*>(rawNs);
+                    return;
+                }
                 addMapEntryToStateTable<RowData*, std::vector<RowData*>*>(
+                    backend, info, keyGroupId, rawKey, rawNs, mapKeySer, mapValSer, keyInput, valInput);
+            } else if (mapKeyId == BackendDataType::ROW_BK && mapValId == BackendDataType::ROW_INT_PAIR_BK) {
+                addMapEntryToStateTable<RowData*, RowDataIntPair*>(
                     backend, info, keyGroupId, rawKey, rawNs, mapKeySer, mapValSer, keyInput, valInput);
             } else {
                 ERROR_RELEASE(

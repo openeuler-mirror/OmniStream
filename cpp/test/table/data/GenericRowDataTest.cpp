@@ -20,7 +20,16 @@
 #include <vector>
 #include <memory>
 #include "table/data/GenericRowData.h"
+#include "table/data/binary/BinaryRowData.h"
+#include "table/types/logical/RawType.h"
+#include "table/types/logical/RowType.h"
+#include "table/typeutils/RowDataSerializer.h"
+#include "table/typeutils/RawValueDataSerializer.h"
+#include "core/memory/DataInputDeserializer.h"
+#include "core/memory/DataOutputSerializer.h"
 #include <gtest/gtest.h>
+#include <memory>
+#include <vector>
 
 TEST(GenericRowDataTest, ConstructorTest_1)
 {

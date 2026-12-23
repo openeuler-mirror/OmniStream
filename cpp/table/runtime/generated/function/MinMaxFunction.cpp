@@ -25,6 +25,10 @@ void MinMaxFunction::accumulate(RowData* accInput)
     }
     if (isFilter) {
         switch (typeId) {
+            case DataTypeId::OMNI_INT: {
+                accumulateLong(accInput);
+                break;
+            }
             case DataTypeId::OMNI_TIMESTAMP:
             case DataTypeId::OMNI_LONG: {
                 accumulateLong(accInput);
@@ -42,7 +46,21 @@ void MinMaxFunction::accumulate(RowData* accInput)
 void MinMaxFunction::accumulateLong(RowData* accInput)
 {
     bool isFieldNull = accInput->isNullAt(aggIdx);
-    long fieldValue = isFieldNull ? limit : *accInput->getLong(aggIdx);
+    long fieldValue = limit;
+    if (!isFieldNull) {
+        switch (typeId) {
+            case DataTypeId::OMNI_INT: {
+                fieldValue = *accInput->getInt(aggIdx);
+                break;
+            }
+            case DataTypeId::OMNI_TIMESTAMP:
+            case DataTypeId::OMNI_LONG: {
+                fieldValue = *accInput->getLong(aggIdx);
+                break;
+            }
+            default: LOG("Data type is not supported."); throw std::runtime_error("Data type is not supported.");
+        }
+    }
 
     if (isFieldNull) {
         aggValue = valueIsNull ? limit : aggValue;
@@ -91,6 +109,10 @@ void MinMaxFunction::accumulate(omnistream::VectorBatch* input, const std::vecto
         }
         if (!shouldDoAccumulate) continue;
         switch (typeId) {
+            case DataTypeId::OMNI_INT: {
+                accumulateLong(columnData, rowIndex);
+                break;
+            }
             case DataTypeId::OMNI_TIMESTAMP:
             case DataTypeId::OMNI_LONG: {
                 accumulateLong(columnData, rowIndex);
@@ -109,8 +131,21 @@ void MinMaxFunction::accumulateLong(omniruntime::vec::BaseVector* columnData, in
 {
     bool toUpdate = false;
     bool isFieldNull = columnData->IsNull(rowIndex);
-    long fieldValue =
-        isFieldNull ? limit : dynamic_cast<omniruntime::vec::Vector<long>*>(columnData)->GetValue(rowIndex);
+    long fieldValue = limit;
+    if (!isFieldNull) {
+        switch (typeId) {
+            case DataTypeId::OMNI_INT: {
+                fieldValue = dynamic_cast<omniruntime::vec::Vector<int>*>(columnData)->GetValue(rowIndex);
+                break;
+            }
+            case DataTypeId::OMNI_TIMESTAMP:
+            case DataTypeId::OMNI_LONG: {
+                fieldValue = dynamic_cast<omniruntime::vec::Vector<long>*>(columnData)->GetValue(rowIndex);
+                break;
+            }
+            default: LOG("Data type is not supported."); throw std::runtime_error("Data type is not supported.");
+        }
+    }
     if (isFieldNull) {
         //?? why:  we need to set aggValue when fieldValue is null, and why we set it to limit?
         aggValue = valueIsNull ? limit : aggValue;
@@ -184,6 +219,10 @@ void MinMaxFunction::setAccumulators(RowData* _acc)
 {
     valueIsNull = _acc->isNullAt(accIndex);
     switch (typeId) {
+        case DataTypeId::OMNI_INT: {
+            aggValue = valueIsNull ? limit : *_acc->getInt(accIndex);
+            break;
+        }
         case DataTypeId::OMNI_TIMESTAMP:
         case DataTypeId::OMNI_LONG: {
             aggValue = valueIsNull ? limit : *_acc->getLong(accIndex);
@@ -207,6 +246,10 @@ void MinMaxFunction::resetAccumulators()
 void MinMaxFunction::createAccumulators(BinaryRowData* accumulators)
 {
     switch (typeId) {
+        case DataTypeId::OMNI_INT: {
+            accumulators->setNullAt(accIndex);
+            break;
+        }
         case DataTypeId::OMNI_TIMESTAMP:
         case DataTypeId::OMNI_LONG: {
             accumulators->setNullAt(accIndex);
@@ -225,6 +268,10 @@ void MinMaxFunction::getAccumulators(BinaryRowData* accumulators)
         accumulators->setNullAt(accIndex);
     } else {
         switch (typeId) {
+            case DataTypeId::OMNI_INT: {
+                accumulators->setInt(accIndex, static_cast<int>(aggValue));
+                break;
+            }
             case DataTypeId::OMNI_TIMESTAMP:
             case DataTypeId::OMNI_LONG: {
                 accumulators->setLong(accIndex, aggValue);
@@ -246,6 +293,10 @@ void MinMaxFunction::getValue(BinaryRowData* newAggValue)
         newAggValue->setNullAt(valueIndex);
     } else {
         switch (typeId) {
+            case DataTypeId::OMNI_INT: {
+                newAggValue->setInt(valueIndex, static_cast<int>(aggValue));
+                break;
+            }
             case DataTypeId::OMNI_TIMESTAMP:
             case DataTypeId::OMNI_LONG: {
                 newAggValue->setLong(valueIndex, aggValue);
@@ -273,6 +324,10 @@ bool MinMaxFunction::equaliser(BinaryRowData* r1, BinaryRowData* r2)
     }
     bool isEqual = false;
     switch (typeId) {
+        case DataTypeId::OMNI_INT: {
+            isEqual = *r1->getInt(valueIndex) == *r2->getInt(valueIndex);
+            break;
+        }
         case DataTypeId::OMNI_TIMESTAMP:
         case DataTypeId::OMNI_LONG: {
             isEqual = *r1->getLong(valueIndex) == *r2->getLong(valueIndex);
