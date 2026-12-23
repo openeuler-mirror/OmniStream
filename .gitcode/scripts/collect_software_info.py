@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import os
+import subprocess
 import sys
 import json
 import hashlib
@@ -7,6 +8,13 @@ import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Dict, List, Tuple, Set
+
+def run_git(repo_dir: str, *args: str) -> str:
+    try:
+        result = subprocess.run(["git", "-C", repo_dir, *args], capture_output=True, text=True)
+        return result.stdout.strip()
+    except Exception:
+        return ""
 
 def calculate_sha256(file_path: str) -> str:
     """计算文件的SHA256摘要"""
@@ -46,7 +54,7 @@ def clean_git_url(url: str) -> str:
         return url
 
     # 匹配并移除 HTTPS URL 中的认证信息 (user:pass@ 或 user:token@)
-    cleaned_url = re.sub(r'https://[^:]+:[^@]+@', 'https://', url)
+    cleaned_url = re.sub(r'(https?://)[^/@\s]+@', r'\1', url)
     return cleaned_url
 
 def get_checked_out_tag(repo_dir: str) -> str:
@@ -54,8 +62,7 @@ def get_checked_out_tag(repo_dir: str) -> str:
     从git reflog中解析用户实际检出的Tag（兼容git checkout tags/XX）
     """
     try:
-        reflog_cmd = f"git -C {repo_dir} reflog --no-abbrev -10"
-        reflog_output = os.popen(reflog_cmd).read().strip()
+        reflog_output = run_git(repo_dir, "reflog", "--no-abbrev", "-10")
         if not reflog_output:
             return ""
 
@@ -68,13 +75,11 @@ def get_checked_out_tag(repo_dir: str) -> str:
         for match in matches:
             if match[1]:
                 tag_name = match[1].strip()
-                verify_cmd = f"git -C {repo_dir} show-ref --tags {tag_name}"
-                if os.popen(verify_cmd).read().strip():
+                if run_git(repo_dir, "show-ref", "--tags", tag_name):
                     return tag_name
             elif match[2]:
                 candidate_tag = match[2].strip()
-                verify_cmd = f"git -C {repo_dir} show-ref --tags {candidate_tag}"
-                if os.popen(verify_cmd).read().strip():
+                if run_git(repo_dir, "show-ref", "--tags", candidate_tag):
                     return candidate_tag
         return ""
     except Exception as e:
@@ -84,8 +89,7 @@ def get_checked_out_tag(repo_dir: str) -> str:
 def get_all_tags_for_commit(repo_dir: str, commit_id: str) -> Set[str]:
     """获取关联到指定Commit ID的所有Tag"""
     try:
-        tag_cmd = f"git -C {repo_dir} tag --points-at {commit_id}"
-        tags = os.popen(tag_cmd).read().strip().splitlines()
+        tags = run_git(repo_dir, "tag", "--points-at", commit_id).splitlines()
         return set([t.strip() for t in tags if t.strip()])
     except Exception as e:
         print(f"获取Commit {commit_id} 关联的Tag失败：{str(e)}", file=sys.stderr)
@@ -101,15 +105,13 @@ def get_git_info(repo_dir: str) -> Tuple[str, str, str]:
 
     try:
         # 1. 获取远程仓库URL
-        url_cmd = f"git -C {repo_dir} remote get-url origin"
-        repo_url = os.popen(url_cmd).read().strip()
+        repo_url = run_git(repo_dir, "remote", "get-url", "origin")
 
         # 清理URL中的认证信息
         repo_url = clean_git_url(repo_url)
 
         # 2. 获取当前Commit ID
-        commit_cmd = f"git -C {repo_dir} rev-parse HEAD"
-        commit_id = os.popen(commit_cmd).read().strip()
+        commit_id = run_git(repo_dir, "rev-parse", "HEAD")
         if not commit_id:
             return repo_url, "master", ""
 
@@ -124,8 +126,7 @@ def get_git_info(repo_dir: str) -> Tuple[str, str, str]:
             return repo_url, ",".join(sorted(all_tags)), commit_id
 
         # 5. 最后获取分支
-        branch_cmd = f"git -C {repo_dir} rev-parse --abbrev-ref HEAD"
-        repo_branch = os.popen(branch_cmd).read().strip() or "master"
+        repo_branch = run_git(repo_dir, "rev-parse", "--abbrev-ref", "HEAD") or "master"
 
         return repo_url, repo_branch, commit_id
     except Exception as e:
