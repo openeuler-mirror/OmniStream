@@ -39,7 +39,6 @@ print_config
 require_config OmniStream_Version jdk_version num_cpus Compiler_type
 [ "${depends_on_kacc_json}" = "yes" ] && require_config kacc_json_branch kacc_json_version
 [ "${depends_on_OmniOperator}" = "yes" ] && require_config OmniOperator_branch OmniOperatorJIT_url OmniOperatorJIT_Version
-[ "${depends_on_OmniStateStore}" = "yes" ] && require_config OmniStateStore_branch OmniStateStore_url OmniStateStore_Version
 
 # module（如 openEuler22.03_JDK8）由 init_env.sh 的 compute_module 统一给出
 
@@ -71,8 +70,8 @@ export PATH=${MAVEN_HOME}/bin:${JAVA_HOME}/bin:$PATH
 export CLASSPATH=${JAVA_HOME}/lib:$CLASSPATH
 export LD_LIBRARY_PATH=/usr/local/lib:$LD_LIBRARY_PATH
 export LIBRARY_PATH=/usr/local/lib:$LIBRARY_PATH
-export C_INCLUDE_PATH=/opt/buildtools/rapidjson/include:/opt/buildtools:/usr/local/include:$C_INCLUDE_PATH
-export CPLUS_INCLUDE_PATH=/opt/buildtools/rapidjson/include:/opt/buildtools:/usr/local/include:$CPLUS_INCLUDE_PATH
+export C_INCLUDE_PATH=/opt/buildtools/libboundscheck/include:/opt/buildtools/rapidjson/include:/opt/buildtools:/usr/local/include:$C_INCLUDE_PATH
+export CPLUS_INCLUDE_PATH=/opt/buildtools/libboundscheck/include:/opt/buildtools/rapidjson/include:/opt/buildtools:/usr/local/include:$CPLUS_INCLUDE_PATH
 
 mvn --version
 #创建构建产物归档路径
@@ -96,24 +95,11 @@ function install_ksl(){
 
 function install_kaccjson(){
     mkdir -p ${WORKSPACE}/OmniStream/3rdparty/Kacc-Json && pushd ${WORKSPACE}/OmniStream/3rdparty/Kacc-Json
-    wget -q https://boostkit-bigdata-public.obs.cn-north-4.myhuaweicloud.com/buildcache/Kacc_Json/${kacc_json_branch}/Daily.26.0.0.B002/${module}/BoostKit-kaccjson_${kacc_json_version}.zip
+    wget -q https://boostkit-bigdata-public.obs.cn-north-4.myhuaweicloud.com/buildcache/Kacc_Json/${kacc_json_branch}/${module}/latest/BoostKit-kaccjson_${kacc_json_version}.zip
     unzip -o BoostKit-kaccjson_${kacc_json_version}.zip && popd
     export LIBRARY_PATH=${WORKSPACE}/OmniStream/3rdparty/Kacc-Json:$LIBRARY_PATH
     export CPLUS_INCLUDE_PATH=${WORKSPACE}/OmniStream/3rdparty/Kacc-Json/include:$CPLUS_INCLUDE_PATH
     cp -rf ${WORKSPACE}/OmniStream/3rdparty/Kacc-Json/BoostKit-kaccjson_${kacc_json_version}.zip ${WORKSPACE}/inner/${module}/
-}
-
-function install_BSS(){
-    pushd ${WORKSPACE}/OmniStream/3rdparty/ && git clone -b ${OmniStateStore_branch} ${OmniStateStore_url} OmniStateStore
-    wget -q https://boostkit-bigdata-public.obs.cn-north-4.myhuaweicloud.com/buildcache/OmniStateStore/${OmniStateStore_branch}/Daily.26.0.0.B002/${module}/BoostKit-omniruntime-omnistatestore-${OmniStateStore_Version}.zip
-    unzip BoostKit-omniruntime-omnistatestore-${OmniStateStore_Version}.zip && tar -xf BoostKit-omniruntime-omnistatestore-${OmniStateStore_Version}.tar.gz
-    unzip BoostKit-omnistatestore_${OmniStateStore_Version}/java/jars/flink-boost-statebackend-${OmniStateStore_Version}-SNAPSHOT-for-flink-1.16.3.jar && popd
-    export C_INCLUDE_PATH=${WORKSPACE}/OmniStream/3rdparty/OmniStateStore/src/core/include:$C_INCLUDE_PATH
-    export CPLUS_INCLUDE_PATH=${WORKSPACE}/OmniStream/3rdparty/OmniStateStore/src/core/include:$CPLUS_INCLUDE_PATH
-    export LD_LIBRARY_PATH=${WORKSPACE}/OmniStream/3rdparty:$LD_LIBRARY_PATH
-    export LIBRARY_PATH=${WORKSPACE}/OmniStream/3rdparty:$LIBRARY_PATH
-    cp -rvf ${WORKSPACE}/OmniStream/3rdparty/libockdbjni-linux64.so ${WORKSPACE}/inner/${module}/Dependency_library_${Compiler_type}
-    cp -rvf ${WORKSPACE}/OmniStream/3rdparty/BoostKit-omnistatestore_${OmniStateStore_Version}/java/jars/flink-boost-statebackend-${OmniStateStore_Version}-SNAPSHOT-for-flink-1.16.3.jar ${WORKSPACE}/inner/${module}/Dependency_library_${Compiler_type}/
 }
 
 function install_OmniOperatorJIT(){
@@ -121,7 +107,7 @@ function install_OmniOperatorJIT(){
     pushd ${WORKSPACE}/OmniStream/3rdparty/ && git clone -b ${OmniOperator_branch} ${OmniOperatorJIT_url} OmniOperatorJIT && popd
     pushd ${WORKSPACE}/OmniStream/3rdparty/operator_binary
     mkdir -p ${WORKSPACE}/OmniStream/3rdparty/opt/{lib,java-binding}
-    wget -q https://boostkit-bigdata-public.obs.cn-north-4.myhuaweicloud.com/buildcache/OmniOperator/${OmniOperator_branch}/Daily.26.0.0.B002/${module}/BoostKit-omniruntime-omnioperator-${OmniOperatorJIT_Version}.zip
+    wget -q https://boostkit-bigdata-public.obs.cn-north-4.myhuaweicloud.com/buildcache/OmniOperator/${OmniOperator_branch}/${module}/latest/BoostKit-omniruntime-omnioperator-${OmniOperatorJIT_Version}.zip
     unzip -o BoostKit-omniruntime-omnioperator-${OmniOperatorJIT_Version}.zip
     tar -xf ${module}/boostkit-omniop-operator-${OmniOperatorJIT_Version}-aarch64-*.tar.gz
     cp -rf boostkit-omniop-operator-${OmniOperatorJIT_Version}-aarch64/include ${WORKSPACE}/OmniStream/3rdparty/opt/lib/
@@ -129,10 +115,11 @@ function install_OmniOperatorJIT(){
     unzip -o boostkit-omniop-operator-${OmniOperatorJIT_Version}-aarch64/boostkit-omniop-bindings-${OmniOperatorJIT_Version}-aarch64.jar
     cp libboostkit-omniop-java-binding-${OmniOperatorJIT_Version}-aarch64.so ${WORKSPACE}/OmniStream/3rdparty/opt/java-binding
     popd
-    export LD_LIBRARY_PATH=/opt/buildtools/libboundscheck/lib:${WORKSPACE}/OmniStream/3rdparty/opt/lib/:$LD_LIBRARY_PATH
-    export LIBRARY_PATH=/opt/buildtools/libboundscheck/lib:${WORKSPACE}/OmniStream/3rdparty/opt/lib/:$LIBRARY_PATH
-    export C_INCLUDE_PATH=${WORKSPACE}/OmniStream/3rdparty/:${WORKSPACE}/OmniStream/3rdparty/opt/lib/include:$C_INCLUDE_PATH
-    export CPLUS_INCLUDE_PATH=${WORKSPACE}/OmniStream/3rdparty/:${WORKSPACE}/OmniStream/3rdparty/opt/lib/include:$CPLUS_INCLUDE_PATH
+    export PROTOBUF_HOME=/opt/buildtools/Protobuf-3.21.9
+    export LD_LIBRARY_PATH=/opt/buildtools/libboundscheck/lib:${WORKSPACE}/OmniStream/3rdparty/opt/lib/:$PROTOBUF_HOME/lib:/usr/local/lib:/usr/local/lib64:$LD_LIBRARY_PATH
+    export LIBRARY_PATH=/opt/buildtools/libboundscheck/lib:${WORKSPACE}/OmniStream/3rdparty/opt/lib/:$PROTOBUF_HOME/lib:/usr/local/lib:/usr/local/lib64:$LIBRARY_PATH
+    export C_INCLUDE_PATH=/usr/local/include/orc:${WORKSPACE}/OmniStream/3rdparty/:${WORKSPACE}/OmniStream/3rdparty/opt/lib/include:$PROTOBUF_HOME/include:/usr/local/include:$C_INCLUDE_PATH
+    export CPLUS_INCLUDE_PATH=/usr/local/include/orc:${WORKSPACE}/OmniStream/3rdparty/:${WORKSPACE}/OmniStream/3rdparty/opt/lib/include:$PROTOBUF_HOME/include:/usr/local/include:$CPLUS_INCLUDE_PATH
     cp ${WORKSPACE}/OmniStream/3rdparty/operator_binary/boostkit-omniop-operator-${OmniOperatorJIT_Version}-aarch64/*.so ${WORKSPACE}/tmpbinary/${module}/OmniStream_${Compiler_type}/
 }
 
@@ -140,7 +127,6 @@ function compile_omnistream(){
     [ "${depends_on_ksl}" = "yes" ] && install_ksl
     [ "${depends_on_kacc_json}" = "yes" ] && install_kaccjson
     [ "${depends_on_OmniOperator}" = "yes" ] && install_OmniOperatorJIT
-    [ "${depends_on_OmniStateStore}" = "yes" ] && install_BSS
     pushd ${WORKSPACE}/OmniStream/scripts && chmod 755 build_pipeline.sh && bash build_pipeline.sh -a release && popd
 }
 
@@ -157,7 +143,6 @@ function ut_omnistream(){
     [ "${depends_on_ksl}" = "yes" ] && install_ksl
     [ "${depends_on_kacc_json}" = "yes" ] && install_kaccjson
     [ "${depends_on_OmniOperator}" = "yes" ] && install_OmniOperatorJIT
-    [ "${depends_on_OmniStateStore}" = "yes" ] && install_BSS
     chown root:root /tmp 2>/dev/null || true
     chmod 1777 /tmp 2>/dev/null || true
     pushd ${WORKSPACE}/OmniStream/scripts && chmod 755 build_pipeline.sh && bash build_pipeline.sh -u release && popd

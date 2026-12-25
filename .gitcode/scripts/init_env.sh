@@ -11,12 +11,11 @@ INI_FILE="${INI_FILE:-${REPO_ROOT}/build.ini}"
 
 # 需要在三类场景间统一解析的配置项
 CONFIG_KEYS="
-depends_on_ksl depends_on_OmniOperator depends_on_OmniStateStore depends_on_kacc_json
+depends_on_ksl depends_on_OmniOperator depends_on_kacc_json
 kacc_json_branch kacc_json_version
 OmniStream_branch OmniStream_url OmniStream_Version
 OmniOperator_branch OmniOperatorJIT_url OmniOperatorJIT_Version
-OmniStateStore_branch OmniStateStore_url OmniStateStore_Version
-OmniAdaptor_branch OmniAdaptor_url componentVersion
+OmniAdaptor_branch OmniAdaptor_url componentVersion Product_Version
 jdk_version num_cpus OMNI_COMPILER_THREAD_COUNT Compiler_type
 user access
 "
@@ -25,12 +24,18 @@ get_ini() {
     local section="$1"
     local key="$2"
     [[ -f "${INI_FILE}" ]] || return 0
+    # 只用 POSIX awk 语法（ubuntu-latest 默认 awk 是 mawk，不支持 match() 的三参数形式）
     awk -v sec="${section}" -v k="${key}" '
         /^\[.*\]/ { in_sec=($0 == "[" sec "]") }
-        in_sec && match($0, "^[[:space:]]*" k "[[:space:]]*=[[:space:]]*(.*)", arr) {
-            gsub(/[[:space:]]+$/, "", arr[1])
-            gsub(/^["\047]|["\047]$/, "", arr[1])
-            print arr[1]
+        in_sec && $0 ~ "^[[:space:]]*" k "[[:space:]]*=" {
+            line=$0
+            sub("^[[:space:]]*" k "[[:space:]]*=[[:space:]]*", "", line)
+            gsub(/[[:space:]]+$/, "", line)
+            q=sprintf("%c", 39)
+            if (substr(line,1,1) == "\"" || substr(line,1,1) == q) line=substr(line,2)
+            n=length(line)
+            if (n > 0 && (substr(line,n,1) == "\"" || substr(line,n,1) == q)) line=substr(line,1,n-1)
+            print line
             exit
         }
     ' "${INI_FILE}"
@@ -42,7 +47,7 @@ _default_value() {
         num_cpus) echo "32" ;;
         OMNI_COMPILER_THREAD_COUNT) echo "32" ;;
         Compiler_type) echo "Default" ;;
-        depends_on_ksl | depends_on_OmniOperator | depends_on_OmniStateStore | depends_on_kacc_json) echo "no" ;;
+        depends_on_ksl | depends_on_OmniOperator | depends_on_kacc_json) echo "no" ;;
         *) echo "" ;;
     esac
 }
