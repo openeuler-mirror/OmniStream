@@ -1,0 +1,139 @@
+name: OmniStream Version BuildFlow
+
+permissions:
+  repository: read
+
+on:
+  workflow_dispatch:
+    inputs:
+      docker_img_openeuler2203:
+        required: true
+        type: string
+        default: 'swr.cn-north-4.myhuaweicloud.com/cloud_boostkit/openeuler_22.03_lts_sp3:omnistream_arm_03'
+      docker_img_openeuler2403:
+        required: true
+        type: string
+        default: 'swr.cn-north-4.myhuaweicloud.com/cloud_boostkit/openeuler_24.03_lts_sp3:omnistream_arm_03'
+      kacc_json_branch:
+        required: true
+        type: string
+        default: 'master'
+      OmniOperator_branch:
+        required: true
+        type: string
+        default: '2026_930_poc'
+      OmniOperator_url:
+        required: true
+        type: string
+        default: 'https://gitcode.com/openeuler/OmniOperator.git'
+      OmniStream_branch:
+        required: true
+        type: string
+        default: '2026_930_poc_performance'
+      OmniStream_url:
+        required: true
+        type: string
+        default: 'https://gitcode.com/openeuler/OmniStream.git'
+      componentVersion:
+        required: true
+        type: string
+        default: 'Daily.26.3.0.B001'
+      Product_Version:
+        required: true
+        type: string
+        default: '26.3.0'
+      OmniAdaptor_branch:
+        required: true
+        type: string
+        default: '2026_930_poc_performance'
+      OmniAdaptor_url:
+        required: true
+        type: string
+        default: 'https://gitcode.com/openeuler/OmniAdaptor.git'
+
+stages: # 阶段，不超过16个阶段，不超过256个job
+  stage1:
+    name: 依赖准备
+    select: selected_by_default
+    jobs: # decide 先跑，12 个依赖任务 needs 它；组合没勾选时连 decide 都省不了，因为它同时供 depends_on_* 判定
+      decide:
+        name: 读取依赖开关
+        runs-on: ["ubuntu-latest", "x64", "slim"]
+        env:
+          OmniStream_branch: ${{ inputs.OmniStream_branch }}
+          OmniStream_url: ${{ inputs.OmniStream_url }}
+        outputs:
+          depends_on_kacc_json: ${{ steps.gate.outputs.depends_on_kacc_json }}
+          depends_on_OmniOperator: ${{ steps.gate.outputs.depends_on_OmniOperator }}
+        steps:
+          - name: gate
+            id: gate
+            run: |-
+              set -x
+              git clone -b "${OmniStream_branch}" "${OmniStream_url}" OmniStream
+              export BUILD_SCENARIO=version
+              source OmniStream/.gitcode/scripts/init_env.sh
+              for v in "${depends_on_kacc_json}" "${depends_on_OmniOperator}"; do
+                [ "${v}" = yes ] || [ "${v}" = no ] || { echo "ERROR: depends_on_* 只能是 yes/no，读到的是 '${v}'，请检查 build.ini" >&2; exit 1; }
+              done
+              echo "depends_on_kacc_json=${depends_on_kacc_json}" >> "$ATOMGIT_OUTPUT"
+              echo "depends_on_OmniOperator=${depends_on_OmniOperator}" >> "$ATOMGIT_OUTPUT"
+      # 每个本体组合要用到与它同 module 的依赖包，所以依赖任务按 组件×组合 展开
+      Kacc_Json_openEuler2203_JDK17:
+        name: Kacc_Json openEuler22.03 JDK17
+        needs: [ decide ]
+        if: ${{ jobs.decide.outputs.depends_on_kacc_json == 'yes' }}
+        uses: .gitcode/workflows/version_build_kaccjson.yaml
+        with:
+          docker_img: ${{ inputs.docker_img_openeuler2203 }}
+          module: openEuler22.03_JDK17
+          jdk_version: '17'
+          kacc_json_branch: ${{ inputs.kacc_json_branch }}
+          OmniOperator_branch: ${{ inputs.OmniOperator_branch }}
+          OmniOperator_url: ${{ inputs.OmniOperator_url }}
+          OmniStream_branch: ${{ inputs.OmniStream_branch }}
+          OmniStream_url: ${{ inputs.OmniStream_url }}
+        secrets:
+          GITEE_USER: ${{ secrets.GITEE_USER }}
+          GITEE_ACCESS: ${{ secrets.GITEE_ACCESS }}
+          BOOSTKIT_OBS_OIDC_TRUST_Nightly: ${{ secrets.BOOSTKIT_OBS_OIDC_TRUST_Nightly }}
+          BOOSTKIT_OBS_IAM_ACCOUNT_Nightly: ${{ secrets.BOOSTKIT_OBS_IAM_ACCOUNT_Nightly }}
+      OmniOperator_openEuler2203_JDK17:
+        name: OmniOperator openEuler22.03 JDK17
+        needs: [ decide ]
+        if: ${{ jobs.decide.outputs.depends_on_OmniOperator == 'yes' }}
+        uses: .gitcode/workflows/version_build_omnioperator.yaml
+        with:
+          docker_img: ${{ inputs.docker_img_openeuler2203 }}
+          module: openEuler22.03_JDK17
+          jdk_version: '17'
+          OmniOperator_url: ${{ inputs.OmniOperator_url }}
+          OmniOperator_branch: ${{ inputs.OmniOperator_branch }}
+        secrets:
+          BOOSTKIT_OBS_OIDC_TRUST_Nightly: ${{ secrets.BOOSTKIT_OBS_OIDC_TRUST_Nightly }}
+          BOOSTKIT_OBS_IAM_ACCOUNT_Nightly: ${{ secrets.BOOSTKIT_OBS_IAM_ACCOUNT_Nightly }}
+  stage2:
+    name: 本体构建
+    select: selected_by_default
+    jobs: # 守卫引用 stage1 decide 的 outputs，needs 必须保留
+      OmniStream_openEuler2203_JDK17:
+        name: OmniStream openEuler22.03 JDK17
+        uses: .gitcode/workflows/version_build_omnistream.yml
+        with:
+          docker_img: ${{ inputs.docker_img_openeuler2203 }}
+          module: openEuler22.03_JDK17
+          jdk_version: '17'
+          compile_option: package
+          OmniStream_branch: ${{ inputs.OmniStream_branch }}
+          OmniStream_url: ${{ inputs.OmniStream_url }}
+          artifact_type: artifact
+          componentVersion: ${{ inputs.componentVersion }}
+          Product_Version: ${{ inputs.Product_Version }}
+          kacc_json_branch: ${{ inputs.kacc_json_branch }}
+          OmniOperator_branch: ${{ inputs.OmniOperator_branch }}
+          OmniOperator_url: ${{ inputs.OmniOperator_url }}
+          OmniAdaptor_branch: ${{ inputs.OmniAdaptor_branch }}
+          OmniAdaptor_url: ${{ inputs.OmniAdaptor_url }}
+        secrets:
+          BOOSTKIT_OBS_OIDC_TRUST_Nightly: ${{ secrets.BOOSTKIT_OBS_OIDC_TRUST_Nightly }}
+          BOOSTKIT_OBS_IAM_ACCOUNT_Nightly: ${{ secrets.BOOSTKIT_OBS_IAM_ACCOUNT_Nightly }}
